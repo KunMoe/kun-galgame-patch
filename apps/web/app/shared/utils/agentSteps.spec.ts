@@ -123,6 +123,12 @@ describe('describeToolCall', () => {
     ).toBe('已搜索本站补丁（按条件筛选），没有找到')
     expect(
       describeToolCall(
+        withMeta('moyu__search_galgames', { ids: [4, 60, 61] }, {}, 0),
+        new Map()
+      )
+    ).toBe('已核对 3 部作品在本站的补丁，没有找到')
+    expect(
+      describeToolCall(
         {
           ...withMeta('moyu__search_galgames', { q: '千恋' }, {}, 4),
           output: {

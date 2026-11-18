@@ -206,7 +206,10 @@ export const describeToolCall = (
       return `${state}阅读过去的对话${quoted(title)}`
     }
     case 'site:search_galgames': {
-      const head = `${state}搜索本站补丁${quoted(input.q) || '（按条件筛选）'}`
+      const batch = Array.isArray(input.ids) && !input.q ? input.ids.length : 0
+      const head = batch
+        ? `${state}核对 ${batch} 部作品在本站的补丁`
+        : `${state}搜索本站补丁${quoted(input.q) || '（按条件筛选）'}`
       if (!call.done || !out) return head
       return out.cards
         ? `${head} -> ${counted(out.cards, out.total, '部')}`
