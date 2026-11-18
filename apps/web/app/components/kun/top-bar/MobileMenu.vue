@@ -18,6 +18,7 @@ const emit = defineEmits<{ 'update:isOpen': [value: boolean] }>()
 const closeMenu = () => emit('update:isOpen', false)
 
 const userStore = useUserStore()
+const { agentEnabled } = useSiteFeatures()
 
 const { theme, contentStance } = useKunDisplayPreference()
 
@@ -167,6 +168,30 @@ onUnmounted(() => {
               登录
             </KunButton>
           </section>
+
+          <NuxtLink
+            v-if="agentEnabled"
+            to="/chat"
+            class="border-primary/30 bg-primary/10 hover:bg-primary/15 active:bg-primary/20 flex items-center gap-3 rounded-2xl border px-3 py-3.5 transition-colors"
+            @click="closeMenu"
+          >
+            <KunIcon
+              name="lucide:bot-message-square"
+              class="text-primary size-5 shrink-0"
+            />
+            <span class="min-w-0">
+              <span class="text-primary block text-sm font-semibold">
+                AI 帮找
+              </span>
+              <span class="text-default-500 block text-xs">
+                说说剧情、氛围或想要的补丁，帮你找找看
+              </span>
+            </span>
+            <KunIcon
+              name="lucide:chevron-right"
+              class="text-default-300 ml-auto size-4"
+            />
+          </NuxtLink>
 
           <NuxtLink
             to="/settings/user"

@@ -13,6 +13,7 @@ const MAX_KEYWORDS_LENGTH = 107
 
 const api = useApi()
 const searchStore = useSearchStore()
+const { agentEnabled } = useSiteFeatures()
 
 const open = ref(false)
 const query = ref('')
@@ -124,6 +125,17 @@ const groups = computed<KunCommandGroup[]>(() => {
   if (!result.value) {
     return list
   }
+  if (agentEnabled.value) {
+    list[0]!.items = [
+      ...list[0]!.items,
+      {
+        value: `ai:${keywords.value}`,
+        label: `用 AI 帮找「${keywords.value}」`,
+        description: '想不起名字? 说说剧情、角色或想要的补丁, 让 AI 帮你找',
+        icon: 'lucide:sparkles'
+      }
+    ]
+  }
 
   const { galgames, entities, resources, users, totals } = result.value
   if (galgames.length) {
@@ -192,9 +204,13 @@ const groups = computed<KunCommandGroup[]>(() => {
 
 // The palette never navigates while typing. The first row is always the search
 // action, so a bare Enter goes to the search page and only an explicitly moved
-// selection opens a single result.
+// selection opens a single result or the AI row.
 const handleSelect = (item: KunCommandItem) => {
   const value = String(item.value)
+  if (value.startsWith('ai:')) {
+    navigateTo(agentAskHref(value.slice(3)))
+    return
+  }
   if (!value.startsWith('q:')) {
     navigateTo(value)
     return
