@@ -17,6 +17,7 @@ type Config struct {
 	Trust        TrustConfig
 	Community    CommunityConfig
 	Chat         ChatConfig
+	Agent        AgentConfig
 	ActivityPush ActivityPushConfig
 	Dlsite       DlsiteConfig
 	CORS         CORSConfig
@@ -112,6 +113,15 @@ func (c CommunityConfig) Configured() bool {
 type ChatConfig struct {
 	BaseURL string
 	Enabled bool
+}
+
+// AgentConfig points at NextMoe's AI assistant, which /api/v1/agent relays to
+// under the session's own token, and at the address of the read-only tools moyu
+// lends it over MCP. That listener belongs on the internal network only: it
+// answers whoever presents a user token.
+type AgentConfig struct {
+	APIBase string
+	MCPAddr string
 }
 
 // ActivityPushConfig switches on the push of this site's activity into the
@@ -210,6 +220,10 @@ func Load() *Config {
 		Chat: ChatConfig{
 			BaseURL: getEnvOptionalProd("KUN_CHAT_API_BASE", "http://127.0.0.1:9285", mode),
 			Enabled: getEnvBool("KUN_CHAT_ENABLED"),
+		},
+		Agent: AgentConfig{
+			APIBase: getEnvOptionalProd("KUN_AGENT_API_BASE", "http://127.0.0.1:9287", mode),
+			MCPAddr: getEnv("KUN_AGENT_MCP_ADDR", "127.0.0.1:5216"),
 		},
 		ActivityPush: ActivityPushConfig{
 			Enabled: getEnvBool("KUN_ACTIVITY_PUSH_ENABLED"),

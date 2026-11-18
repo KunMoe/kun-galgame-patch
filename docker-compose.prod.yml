@@ -93,6 +93,12 @@ x-moyu-api-env: &moyu-api-env
   # must then re-run its import to sweep what was sent before the switch.
   KUN_CHAT_API_BASE: http://chat:9285
   KUN_CHAT_ENABLED: "true"
+  # ── AI 帮找 = NextMoe agent ──
+  # /api/v1/agent/* relays to it under the session's own token; the entrances
+  # follow infra's agent.enabled for site 3. :5216 serves moyu's read-only MCP
+  # tools to infra-agent and must stay internal (exposed, never published).
+  KUN_AGENT_API_BASE: http://infra-agent:9287
+  KUN_AGENT_MCP_ADDR: ":5216"
   # image_service (prod 必填) — CDN 域 == infra KUN_IMAGE_PUBLIC_BASE_URL
   KUN_IMAGE_SERVICE_BASE_URL: http://image:9278
   KUN_IMAGE_CDN_BASE: https://image.kungal.iloveren.link
@@ -137,7 +143,7 @@ services:
     # 即使 webhook 在构建完成后才触发也照样跑旧镜像。
     pull_policy: always
     environment: { <<: *moyu-api-env }
-    expose: ["5214"]
+    expose: ["5214", "5216"]
     # The public developer-platform face (NextMoe doc 08 §16.5). These labels are
     # hand-written because they carry a middleware Dokploy's Domains panel cannot
     # express; the www.moyu.moe `/api/v1` routers beside them are still Dokploy's

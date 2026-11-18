@@ -3,6 +3,7 @@ package app
 import (
 	"time"
 
+	"kun-galgame-patch-api/internal/agent"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/pkg/perm"
 
@@ -321,6 +322,14 @@ func (a *App) RegisterRoutes() {
 	imRoutes := api.Group("/im", auth)
 	for _, method := range []string{fiber.MethodGet, fiber.MethodPost, fiber.MethodPut, fiber.MethodPatch, fiber.MethodDelete} {
 		imRoutes.Add([]string{method}, "/*", a.IMRelay.Forward)
+	}
+
+	api.Get("/site/features", agent.Features(a.Platform, a.AgentRelay))
+	agentRoutes := api.Group("/agent", auth)
+	agentRoutes.Get("/runs/:id/stream", a.AgentRelay.Stream)
+	agentRoutes.Get("/uploads/:id", a.AgentRelay.Upload)
+	for _, method := range []string{fiber.MethodGet, fiber.MethodPost, fiber.MethodPut, fiber.MethodPatch, fiber.MethodDelete} {
+		agentRoutes.Add([]string{method}, "/*", a.AgentRelay.Forward)
 	}
 
 	uploadRoutes := api.Group("/upload", auth)

@@ -22,7 +22,7 @@ func CORS(cfg config.CORSConfig) fiber.Handler {
 		},
 		AllowOrigins:     splitOrigins(cfg.AllowOrigins),
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization", "Idempotency-Key", "Last-Event-ID"},
 		ExposeHeaders:    []string{"X-Content-Truncated"},
 		AllowCredentials: true,
 		MaxAge:           86400,

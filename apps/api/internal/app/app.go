@@ -9,6 +9,7 @@ import (
 	adminHandler "kun-galgame-patch-api/internal/admin/handler"
 	adminRepo "kun-galgame-patch-api/internal/admin/repository"
 	adminService "kun-galgame-patch-api/internal/admin/service"
+	"kun-galgame-patch-api/internal/agent"
 	"kun-galgame-patch-api/internal/archive"
 	authHandler "kun-galgame-patch-api/internal/auth/handler"
 	authRepo "kun-galgame-patch-api/internal/auth/repository"
@@ -68,6 +69,7 @@ import (
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/imageclient"
 	"kun-galgame-patch-api/pkg/moemoepoint"
+	"kun-galgame-patch-api/pkg/platformsettings"
 	"kun-galgame-patch-api/pkg/problem"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/storeclient"
@@ -106,6 +108,8 @@ type App struct {
 	NormalizeHandler *normalize.Handler
 	ChatHandler      *chatHandler.ChatHandler
 	IMRelay          *im.Relay
+	AgentRelay       *agent.Relay
+	Platform         *platformsettings.Client
 	DocHandler       *docHandler.DocHandler
 	TrustHandler     *trustHandler.TrustHandler
 	RatingHandler    *rating.Handler
@@ -378,7 +382,10 @@ func New(cfg *config.Config) *App {
 
 	cronStop := cronJobs.Start(db, galgame, imgCli, commentSvc, communityInboxSvc, ratingMirror, repackSvc, archive.NewSweeper(db, artCli))
 	pushStop := startActivityPush(cfg, db, communityCli, galgame)
+	platform := platformsettings.New(cfg.OAuth.ServerURL, cfg.OAuth.ClientID, cfg.OAuth.ClientSecret)
+	platformStop := platform.Start()
 	stopBackground := func() {
+		platformStop()
 		permissionStop()
 		pushStop()
 		cronStop()
@@ -409,6 +416,8 @@ func New(cfg *config.Config) *App {
 		NormalizeHandler: normalize.NewHandler(normalize.New(db, artCli, uploadSvc)),
 		ChatHandler:      chatHdl,
 		IMRelay:          im.NewRelay(cfg.Chat.BaseURL),
+		AgentRelay:       agent.NewRelay(cfg.Agent.APIBase),
+		Platform:         platform,
 		DocHandler:       docHdl,
 		TrustHandler:     trustHdl,
 		RatingHandler:    ratingHdl,
