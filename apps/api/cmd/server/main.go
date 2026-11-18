@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"kun-galgame-patch-api/internal/app"
 	"kun-galgame-patch-api/pkg/config"
@@ -35,11 +38,25 @@ func main() {
 		}
 	}()
 
+	var mcp *http.Server
+	if addr := cfg.Agent.MCPAddr; addr != "" {
+		mcp = &http.Server{Addr: addr, Handler: application.AgentMCP, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			slog.Info("agent MCP listening", "addr", addr)
+			if err := mcp.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				slog.Error("agent MCP stopped; the assistant answers without moyu's tools", "error", err)
+			}
+		}()
+	}
+
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
 	log.Println("Shutting down server...")
+	if mcp != nil {
+		_ = mcp.Shutdown(context.Background())
+	}
 	if err := application.Fiber.ShutdownWithContext(context.Background()); err != nil {
 		log.Printf("Server forced to shutdown: %v", err)
 	}

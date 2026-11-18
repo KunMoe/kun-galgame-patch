@@ -4,12 +4,14 @@ import (
 	"context"
 	stderrors "errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	adminHandler "kun-galgame-patch-api/internal/admin/handler"
 	adminRepo "kun-galgame-patch-api/internal/admin/repository"
 	adminService "kun-galgame-patch-api/internal/admin/service"
 	"kun-galgame-patch-api/internal/agent"
+	"kun-galgame-patch-api/internal/agentmcp"
 	"kun-galgame-patch-api/internal/archive"
 	authHandler "kun-galgame-patch-api/internal/auth/handler"
 	authRepo "kun-galgame-patch-api/internal/auth/repository"
@@ -110,6 +112,7 @@ type App struct {
 	IMRelay          *im.Relay
 	AgentRelay       *agent.Relay
 	Platform         *platformsettings.Client
+	AgentMCP         http.Handler
 	DocHandler       *docHandler.DocHandler
 	TrustHandler     *trustHandler.TrustHandler
 	RatingHandler    *rating.Handler
@@ -418,12 +421,16 @@ func New(cfg *config.Config) *App {
 		IMRelay:          im.NewRelay(cfg.Chat.BaseURL),
 		AgentRelay:       agent.NewRelay(cfg.Agent.APIBase),
 		Platform:         platform,
-		DocHandler:       docHdl,
-		TrustHandler:     trustHdl,
-		RatingHandler:    ratingHdl,
-		LibraryHandler:   libraryHdl,
-		PermHandler:      permission.NewHandler(permissionSvc),
-		CronStop:         stopBackground,
+		AgentMCP: agentmcp.Handler(agentmcp.Deps{
+			Profiles: authSvc,
+			Store:    &agentmcp.DBStore{DB: db, Catalog: galgame},
+		}),
+		DocHandler:     docHdl,
+		TrustHandler:   trustHdl,
+		RatingHandler:  ratingHdl,
+		LibraryHandler: libraryHdl,
+		PermHandler:    permission.NewHandler(permissionSvc),
+		CronStop:       stopBackground,
 	}
 }
 
