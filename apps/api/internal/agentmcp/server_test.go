@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,9 @@ func (f *fakeStore) Galgames(_ context.Context, filter Filter) ([]Galgame, int64
 			continue
 		}
 		if filter.Platform != "" && !strings.Contains(strings.Join(g.Platforms, ","), filter.Platform) {
+			continue
+		}
+		if len(filter.IDs) > 0 && !slices.Contains(filter.IDs, g.ID) {
 			continue
 		}
 		out = append(out, g)
@@ -306,5 +310,29 @@ func TestSearchResources(t *testing.T) {
 	}
 	if cards[1].Title != "成人作品 · AI 翻译补丁" || cards[1].ContentLimit != "nsfw" {
 		t.Fatalf("unnamed resource card = %+v", cards[1])
+	}
+}
+
+func TestIDsCheckACatalogBatchInOneCall(t *testing.T) {
+	f := newFixture(t)
+	text, cards, isErr := f.call(t, "show", "search_galgames", map[string]any{"ids": []int{999, 3032}})
+	if isErr || len(cards) != 1 || cards[0].ID != "3032" || !strings.Contains(text, "给出的 id 顺序") {
+		t.Fatalf("isErr=%v cards=%+v text=%q", isErr, cards, text)
+	}
+	if got := f.store.filters[0]; got.Sort != "" || !slices.Equal(got.IDs, []int{999, 3032}) {
+		t.Fatalf("filter = %+v", got)
+	}
+	text, _, _ = f.call(t, "show", "search_galgames", map[string]any{"ids": []int{999}})
+	if !strings.Contains(text, "限定 1 部作品") || !strings.Contains(text, "没有符合") {
+		t.Fatalf("an all-miss batch: %q", text)
+	}
+	many := make([]int, maxIDs+1)
+	for i := range many {
+		many[i] = i + 1
+	}
+	for _, ids := range [][]int{many, {0}} {
+		if _, _, isErr := f.call(t, "show", "search_galgames", map[string]any{"ids": ids}); !isErr {
+			t.Fatalf("ids %v accepted", ids[:min(len(ids), 3)])
+		}
 	}
 }

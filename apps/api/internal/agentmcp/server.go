@@ -37,7 +37,8 @@ func Handler(d Deps) http.Handler {
 			"用户问本站有没有某部作品的补丁、有没有中文 / 汉化、某平台能不能用、最近更新了什么补丁、某个汉化组或 AI 模型做的补丁时用这些工具。" +
 			"作品的剧情、角色、声优、画师、会社、系列、标签、评分，以及按题材找作品，用资料库工具（search_catalog、get_work、search_entities、get_entity、search_tags、browse_works）；" +
 			"会社、人物的名字先用 search_entities 确认是谁，不要当作品名填进 search_galgames 的 q。" +
-			"确认是哪部作品后，再用 get_galgame 补上本站的补丁情况。两边的作品 id 是同一个数。",
+			"确认是哪部作品后，再用 get_galgame 补上本站的补丁情况；从资料库查到一批作品时，把它们的 id 填进 search_galgames 的 ids 一次查完。两边的作品 id 是同一个数。" +
+			"没有用这些工具查过，就不要说本站有或没有某部作品的补丁。",
 	})
 	mcp.AddTool(srv, searchGalgamesTool(), s.searchGalgames)
 	mcp.AddTool(srv, getGalgameTool(), s.getGalgame)

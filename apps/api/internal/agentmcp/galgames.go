@@ -18,6 +18,7 @@ const (
 	defaultLimit = 8
 	maxLimit     = 12
 	maxQuery     = 100
+	maxIDs       = 50
 )
 
 var galgameSortLabels = map[string]string{
@@ -26,6 +27,7 @@ var galgameSortLabels = map[string]string{
 
 type searchInput struct {
 	Query    string `json:"q,omitempty"`
+	IDs      []int  `json:"ids,omitempty"`
 	Type     string `json:"type,omitempty"`
 	Language string `json:"language,omitempty"`
 	Platform string `json:"platform,omitempty"`
@@ -38,8 +40,11 @@ type getGalgameInput struct {
 }
 
 func describeFilters(p map[string]*jsonschema.Schema) {
-	n := maxQuery
+	n, ids := maxQuery, maxIDs
 	p["q"].MaxLength = &n
+	p["ids"].MaxItems = &ids
+	p["ids"].Description = "作品 id 列表（资料库工具给出的作品 id，和本站作品 id 是同一个数），只看这些作品，最多 50 个。" +
+		"从资料库查到一批作品（某会社、某声优、某标签的作品）后，用它一次查出其中哪些在本站有补丁。"
 	for _, k := range typeKeys {
 		p["type"].Enum = append(p["type"].Enum, k)
 	}
@@ -73,7 +78,7 @@ func searchGalgamesTool() *mcp.Tool {
 		p["sort"].Enum = append(p["sort"].Enum, k)
 	}
 	p["sort"].Description = "排序。updated=最近更新补丁，downloads=下载最多，views=浏览最多，favorites=收藏最多，newest=最新发售。" +
-		"填了 q 而不填 sort 时按名字匹配程度排；不填 q 时默认 updated。"
+		"填了 q 或 ids 而不填 sort 时按名字匹配程度或 ids 的顺序排；都不填时默认 updated。"
 	return &mcp.Tool{
 		Name:  "search_galgames",
 		Title: "搜索鲲 Galgame 补丁的作品",
@@ -107,8 +112,12 @@ func getGalgameTool() *mcp.Tool {
 }
 
 func checkFilters(in searchInput, sorts map[string]string) (Filter, error) {
-	f := Filter{Query: strings.TrimSpace(in.Query), Type: in.Type, Language: in.Language, Platform: in.Platform, Sort: in.Sort}
+	f := Filter{Query: strings.TrimSpace(in.Query), IDs: in.IDs, Type: in.Type, Language: in.Language, Platform: in.Platform, Sort: in.Sort}
 	switch {
+	case len(f.IDs) > maxIDs:
+		return f, fmt.Errorf("ids 最多 %d 个", maxIDs)
+	case slices.ContainsFunc(f.IDs, func(id int) bool { return id <= 0 }):
+		return f, errors.New("ids 必须是正整数")
 	case f.Type != "" && !slices.Contains(typeKeys, f.Type):
 		return f, fmt.Errorf("不认识的补丁类型 %q", f.Type)
 	case f.Language != "" && !slices.Contains(languageKeys, f.Language):
@@ -132,6 +141,9 @@ func filterLine(f Filter) string {
 	if f.Query != "" {
 		parts = append(parts, "名字含「"+f.Query+"」")
 	}
+	if len(f.IDs) > 0 {
+		parts = append(parts, fmt.Sprintf("限定 %d 部作品", len(f.IDs)))
+	}
 	if f.Type != "" {
 		parts = append(parts, typeLabels[f.Type])
 	}
@@ -154,7 +166,7 @@ func (s *server) searchGalgames(ctx context.Context, req *mcp.CallToolRequest, i
 		return nil, Cards{}, err
 	}
 	f.ContentLimit = cl
-	if f.Sort == "" && f.Query == "" {
+	if f.Sort == "" && f.Query == "" && len(f.IDs) == 0 {
 		f.Sort = "updated"
 	}
 	items, total, err := s.Store.Galgames(ctx, f)
@@ -166,6 +178,9 @@ func (s *server) searchGalgames(ctx context.Context, req *mcp.CallToolRequest, i
 		return s.noGalgames(ctx, f)
 	}
 	order := "名字匹配程度"
+	if f.Query == "" {
+		order = "给出的 id 顺序"
+	}
 	if f.Sort != "" {
 		order = galgameSortLabels[f.Sort]
 	}
@@ -190,12 +205,12 @@ func (s *server) noGalgames(ctx context.Context, f Filter) (*mcp.CallToolResult,
 	empty := Cards{Cards: []Card{}}
 	conditions := filterLine(Filter{Type: f.Type, Language: f.Language, Platform: f.Platform})
 	if f.Query == "" {
-		return textResult("筛选：" + conditions + " — 本站没有符合这些条件的作品。"), empty, nil
+		return textResult("筛选：" + filterLine(f) + " — 本站没有符合这些条件、并且有补丁的作品。"), empty, nil
 	}
 	if conditions == "" {
 		return textResult("本站没有收录名字与「" + f.Query + "」匹配、并且有补丁的作品。它可能只是还没有人上传补丁：可以用资料库工具确认作品是否存在。"), empty, nil
 	}
-	items, total, err := s.Store.Galgames(ctx, Filter{Query: f.Query, Limit: f.Limit, ContentLimit: f.ContentLimit})
+	items, total, err := s.Store.Galgames(ctx, Filter{Query: f.Query, IDs: f.IDs, Limit: f.Limit, ContentLimit: f.ContentLimit})
 	if err != nil {
 		slog.Error("agent MCP: galgame search failed", "error", err)
 		return nil, empty, errUnavailable

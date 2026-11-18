@@ -52,6 +52,7 @@ type Resource struct {
 
 type Filter struct {
 	Query        string
+	IDs          []int
 	Type         string
 	Language     string
 	Platform     string
@@ -105,15 +106,21 @@ func (s *DBStore) nameMatches(ctx context.Context, q, contentLimit string) ([]in
 func (s *DBStore) Galgames(ctx context.Context, f Filter) ([]Galgame, int64, error) {
 	base := s.DB.WithContext(ctx).Model(&patchModel.Patch{}).Where("resource_count > 0")
 	base = utils.ScopeListablePatches(scopeVocab(base, f, ""), f.ContentLimit)
-	var ids []int
+	ids := f.IDs
 	if q := strings.TrimSpace(f.Query); q != "" {
-		var err error
-		if ids, err = s.nameMatches(ctx, q, f.ContentLimit); err != nil {
+		matched, err := s.nameMatches(ctx, q, f.ContentLimit)
+		if err != nil {
 			return nil, 0, err
 		}
+		if len(ids) > 0 {
+			matched = slices.DeleteFunc(matched, func(id int) bool { return !slices.Contains(ids, id) })
+		}
+		ids = matched
 		if len(ids) == 0 {
 			return nil, 0, nil
 		}
+	}
+	if len(ids) > 0 {
 		base = base.Where("patch.id IN ?", ids)
 	}
 	var total int64
@@ -169,6 +176,9 @@ func (s *DBStore) Resources(ctx context.Context, f Filter) ([]Resource, int64, e
 		Joins("JOIN patch ON patch.id = patch_resource.galgame_id").
 		Where("patch_resource.status = 0")
 	base = utils.ScopeListablePatches(scopeVocab(base, f, "patch_resource."), f.ContentLimit)
+	if len(f.IDs) > 0 {
+		base = base.Where("patch_resource.galgame_id IN ?", f.IDs)
+	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		ids, err := s.nameMatches(ctx, q, f.ContentLimit)
 		if err != nil {
