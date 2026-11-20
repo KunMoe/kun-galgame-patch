@@ -277,12 +277,8 @@ func TestNarrowedMissSaysWhichHalfWasMissing(t *testing.T) {
 func TestGetGalgameListsResourcesWithoutSecrets(t *testing.T) {
 	f := newFixture(t)
 	text, cards, isErr := f.call(t, "show", "get_galgame", map[string]any{"id": 3032})
-	if isErr || len(cards) != 2 || cards[0].Kind != "moyu:galgame" || cards[1].Kind != "moyu:resource" {
+	if isErr || len(cards) != 1 || cards[0].Kind != "moyu:galgame" {
 		t.Fatalf("isErr=%v cards=%+v", isErr, cards)
-	}
-	r := cards[1]
-	if r.ID != "9" || r.URL != "/resource/9" || r.Summary != "## 安装 解压到游戏目录。 密码见资源页" || r.SameAs != "" {
-		t.Fatalf("resource card = %+v", r)
 	}
 	for _, want := range []string{"千恋万花 汉化补丁 v1.2（资源 #9）", "汉化组 某汉化组", "大小 1.2 GB", "本站托管下载", "/resource/9", "请让用户打开资源页面下载"} {
 		if !strings.Contains(text, want) {
@@ -308,7 +304,15 @@ func TestSearchResources(t *testing.T) {
 	if !strings.Contains(text, "AI 模型 Sakura-14B") || !strings.Contains(text, "外部链接下载") || !strings.Contains(text, "共 42 个") {
 		t.Fatalf("text:\n%s", text)
 	}
-	if cards[1].Title != "成人作品 · AI 翻译补丁" || cards[1].ContentLimit != "nsfw" {
+	if !strings.Contains(text, "《千恋＊万花》（#3032）的补丁 千恋万花 汉化补丁 v1.2（资源 #9）") {
+		t.Fatalf("a resource line must lead with its work:\n%s", text)
+	}
+	r := cards[0]
+	if r.Title != "千恋＊万花" || r.Subtitle != "千恋万花 汉化补丁 v1.2" || r.URL != "/resource/9" ||
+		r.Summary != "## 安装 解压到游戏目录。 密码见资源页" || r.SameAs != "" {
+		t.Fatalf("resource card = %+v", r)
+	}
+	if cards[1].Title != "成人作品" || cards[1].Subtitle != "AI 翻译补丁" || cards[1].ContentLimit != "nsfw" {
 		t.Fatalf("unnamed resource card = %+v", cards[1])
 	}
 }

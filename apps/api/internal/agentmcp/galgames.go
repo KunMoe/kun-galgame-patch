@@ -245,9 +245,5 @@ func (s *server) getGalgame(ctx context.Context, req *mcp.CallToolRequest, in ge
 	if g == nil {
 		return textResult(fmt.Sprintf("本站没有 id 为 %d 的作品页面（或这位用户看不到它），也就是说本站目前没有它的补丁。", in.ID)), Cards{Cards: []Card{}}, nil
 	}
-	cards := []Card{galgameCard(*g)}
-	for _, r := range resources[:min(len(resources), maxLimit-1)] {
-		cards = append(cards, resourceCard(r))
-	}
-	return textResult(galgameDetail(*g, resources)), Cards{Cards: cards}, nil
+	return textResult(galgameDetail(*g, resources)), Cards{Cards: []Card{galgameCard(*g)}}, nil
 }

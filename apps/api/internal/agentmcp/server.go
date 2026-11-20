@@ -38,7 +38,8 @@ func Handler(d Deps) http.Handler {
 			"作品的剧情、角色、声优、画师、会社、系列、标签、评分，以及按题材找作品，用资料库工具（search_catalog、get_work、search_entities、get_entity、search_tags、browse_works）；" +
 			"会社、人物的名字先用 search_entities 确认是谁，不要当作品名填进 search_galgames 的 q。" +
 			"确认是哪部作品后，再用 get_galgame 补上本站的补丁情况；从资料库查到一批作品时，把它们的 id 填进 search_galgames 的 ids 一次查完。两边的作品 id 是同一个数。" +
-			"没有用这些工具查过，就不要说本站有或没有某部作品的补丁。",
+			"没有用这些工具查过，就不要说本站有或没有某部作品的补丁。" +
+			"回答里提到资料库查到的人物、会社时，至少写一次结果里的名字原样（例如结果是「花澤香菜」「柚子软件」，就别只写花泽香菜、柚子社，可以在括号里补上用户的叫法），界面按这个名字在回答后附上它们的卡片。",
 	})
 	mcp.AddTool(srv, searchGalgamesTool(), s.searchGalgames)
 	mcp.AddTool(srv, getGalgameTool(), s.getGalgame)

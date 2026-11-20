@@ -86,30 +86,36 @@ func galgameCard(g Galgame) Card {
 	}
 }
 
+// The agent attaches a card only when the answer names its title. Answers name
+// the work (《温柔魔法的咏唱方法》（资源 #10918）), not the uploader's file name,
+// so while the title was that name no resource card ever showed. One work's
+// resources then share a title and the agent folds them into one card, which is
+// why get_galgame sends only the work's.
 func resourceCard(r Resource) Card {
-	facts := appendFact(nil, "作品", r.Galgame)
-	facts = appendFact(facts, "类型", labels(r.Types, typeLabels))
+	facts := appendFact(nil, "类型", labels(r.Types, typeLabels))
 	facts = appendFact(facts, "语言", labels(r.Languages, languageLabels))
 	facts = appendFact(facts, "平台", labels(r.Platforms, platformLabels))
 	facts = appendFact(facts, "AI 模型", r.ModelName)
 	facts = appendFact(facts, "汉化组", r.Group)
 	facts = appendFact(facts, "大小", r.Size)
 	facts = appendFact(facts, "下载", strconv.Itoa(r.Downloads))
+	facts = appendFact(facts, "更新", day(r.Updated))
+	title := r.Galgame
+	if title == "" {
+		title = resourceName(r)
+	}
 	return Card{
-		Kind: resourceKind, ID: strconv.Itoa(r.ID), Title: resourceTitle(r),
-		Subtitle: day(r.Updated), Cover: httpsOnly(r.Cover), Summary: excerpt(r.Note, noteRunes), Facts: facts,
+		Kind: resourceKind, ID: strconv.Itoa(r.ID), Title: title,
+		Subtitle: resourceName(r), Cover: httpsOnly(r.Cover), Summary: excerpt(r.Note, noteRunes), Facts: facts,
 		URL: resourceURL(r.ID), ContentLimit: contentLimitOf(r.ContentLimit),
 	}
 }
 
-func resourceTitle(r Resource) string {
+func resourceName(r Resource) string {
 	if name := strings.TrimSpace(r.Name); name != "" {
 		return name
 	}
-	if t := labels(r.Types, typeLabels); t != "" {
-		return r.Galgame + " · " + t
-	}
-	return r.Galgame
+	return labels(r.Types, typeLabels)
 }
 
 func galgameLine(g Galgame) string {
@@ -141,10 +147,10 @@ func galgameLine(g Galgame) string {
 
 func resourceLine(r Resource, withWork bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s（资源 #%d）", resourceTitle(r), r.ID)
-	if withWork && r.Galgame != "" && strings.TrimSpace(r.Name) != "" {
-		fmt.Fprintf(&b, "，作品 %s（#%d）", r.Galgame, r.GalgameID)
+	if withWork && r.Galgame != "" {
+		fmt.Fprintf(&b, "《%s》（#%d）的补丁 ", r.Galgame, r.GalgameID)
 	}
+	fmt.Fprintf(&b, "%s（资源 #%d）", resourceName(r), r.ID)
 	if t := labels(r.Types, typeLabels); t != "" {
 		b.WriteString("；" + t)
 	}
