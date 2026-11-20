@@ -1,3 +1,5 @@
+import type { KunUIColor } from '@kungal/ui-core'
+
 // /patch/<n> is the legacy namespace and resolves to a different game than
 // /galgame/<n> for thousands of ids, so a work is never linked through it.
 const PAGES: Record<string, string> = {
@@ -37,6 +39,34 @@ export const agentCardKindLabel = (kind: string) => KIND_LABELS[kind] ?? ''
 
 export const agentCardIsWork = (c: Pick<AgentEntityCard, 'kind'>) =>
   c.kind === 'work' || c.kind === 'moyu:galgame'
+
+export type AgentCardLayout = 'poster' | 'entity' | 'resource'
+
+export const agentCardLayout = (
+  c: Pick<AgentEntityCard, 'kind'>
+): AgentCardLayout => {
+  if (c.kind === 'moyu:resource') return 'resource'
+  if (c.kind === 'person' || c.kind === 'company') return 'entity'
+  return 'poster'
+}
+
+export const agentCardFact = (c: AgentEntityCard, label: string) =>
+  c.facts?.find((f) => f.label === label)?.value ?? ''
+
+const RESOURCE_CHIPS: [string, KunUIColor][] = [
+  ['类型', 'primary'],
+  ['语言', 'secondary'],
+  ['平台', 'success'],
+  ['AI 模型', 'danger']
+]
+
+export const agentResourceChips = (c: AgentEntityCard) =>
+  RESOURCE_CHIPS.flatMap(([label, color]) =>
+    agentCardFact(c, label)
+      .split('、')
+      .filter(Boolean)
+      .map((value) => ({ key: `${label}-${value}`, label, value, color }))
+  )
 
 export const agentCardPreviewable = (c: AgentEntityCard) =>
   c.kind in KIND_LABELS && ID.test(c.id)

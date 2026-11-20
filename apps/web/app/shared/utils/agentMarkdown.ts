@@ -1,5 +1,13 @@
 import DOMPurify from 'dompurify'
-import { marked } from 'marked'
+import { Marked } from 'marked'
+
+// GFM also strikes through single tildes, and work titles are full of them:
+// 「管乐恋曲！~The bonds of melody~」 rendered struck out in an answer.
+const md = new Marked({ async: false, gfm: true, breaks: true }).use({
+  tokenizer: {
+    del: (src) => (src.startsWith('~~') ? false : undefined)
+  }
+})
 
 let hooked = false
 
@@ -13,6 +21,6 @@ export const renderAgentMarkdown = (source: string): string => {
     })
     hooked = true
   }
-  const html = marked.parse(source, { async: false, gfm: true, breaks: true })
+  const html = md.parse(source) as string
   return DOMPurify.sanitize(html, { FORBID_TAGS: ['img', 'style', 'form'] })
 }

@@ -1,8 +1,12 @@
 <script setup lang="ts">
-defineProps<{
-  title: string
-  cover: AgentCardCover | null
-}>()
+withDefaults(
+  defineProps<{
+    title: string
+    cover: AgentCardCover | null
+    fit?: 'cover' | 'contain'
+  }>(),
+  { fit: 'cover' }
+)
 </script>
 
 <template>
@@ -12,7 +16,7 @@ defineProps<{
       :src="cover.src"
       :alt="title"
       :thumbhash="cover.thumbhash ?? undefined"
-      object-fit="cover"
+      :object-fit="fit"
       :class-name="cn('size-full', cover.blurred && 'blur-md')"
     />
     <span

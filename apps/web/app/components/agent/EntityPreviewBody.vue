@@ -8,6 +8,8 @@ const altName = computed(() =>
   props.card.title !== title.value ? props.card.title : ''
 )
 const cover = computed(() => coverOf(props.card))
+const isPerson = computed(() => props.card.kind === 'person')
+const isCompany = computed(() => props.card.kind === 'company')
 const facts = computed(() =>
   (props.card.facts ?? []).filter((f) => f.label && f.value)
 )
@@ -19,9 +21,22 @@ const summaryOpen = ref(false)
   <div class="flex flex-col gap-5">
     <header class="flex gap-4">
       <div
-        class="bg-default-100 rounded-kun-md relative aspect-[3/4] w-28 shrink-0 overflow-hidden sm:w-32"
+        :class="
+          cn(
+            'bg-default-100 relative shrink-0 overflow-hidden',
+            isPerson && 'size-24 rounded-full sm:size-28',
+            isCompany && 'rounded-kun-md size-24 sm:size-28',
+            !isPerson &&
+              !isCompany &&
+              'rounded-kun-md aspect-[3/4] w-28 sm:w-32'
+          )
+        "
       >
-        <AgentCover :title="title" :cover="cover" />
+        <AgentCover
+          :title="title"
+          :cover="cover"
+          :fit="isCompany ? 'contain' : 'cover'"
+        />
       </div>
       <div class="flex min-w-0 flex-1 flex-col justify-center gap-1.5">
         <h3 class="text-lg leading-snug font-bold break-words">

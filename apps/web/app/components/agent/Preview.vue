@@ -40,6 +40,11 @@ const openDetail = async () => {
           :key="card.id"
           :card="card"
         />
+        <AgentResourcePreviewBody
+          v-else-if="agentCardLayout(card) === 'resource'"
+          :key="agentCardKey(card)"
+          :card="card"
+        />
         <AgentEntityPreviewBody v-else :key="agentCardKey(card)" :card="card" />
       </div>
       <div v-if="href" class="border-default-200 shrink-0 border-t pt-4">

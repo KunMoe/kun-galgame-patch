@@ -8,9 +8,18 @@ const works = computed(() =>
   props.output.entities.filter((c) => agentCardIsWork(c))
 )
 const tags = computed(() => agentTagChips(props.output.entities))
+const others = computed(() =>
+  props.output.entities.filter((c) => !agentCardIsWork(c) && c.kind !== 'tag')
+)
+const resources = computed(() =>
+  others.value.filter((c) => agentCardLayout(c) === 'resource')
+)
+const people = computed(() =>
+  others.value.filter((c) => agentCardLayout(c) === 'entity')
+)
 const entities = computed(() =>
-  props.output.entities
-    .filter((c) => !agentCardIsWork(c) && c.kind !== 'tag')
+  others.value
+    .filter((c) => agentCardLayout(c) === 'poster')
     .map((c) => ({
       key: agentCardKey(c),
       card: c,
@@ -36,6 +45,18 @@ const hostOf = (url: string) => {
   <div class="flex flex-col gap-2 pt-1 pl-5">
     <div v-if="works.length" class="grid gap-2 sm:grid-cols-2">
       <AgentStepWork v-for="c in works" :key="agentCardKey(c)" :card="c" />
+    </div>
+
+    <div v-if="resources.length" class="grid gap-2 sm:grid-cols-2">
+      <AgentResourceCard
+        v-for="c in resources"
+        :key="agentCardKey(c)"
+        :card="c"
+      />
+    </div>
+
+    <div v-if="people.length" class="flex flex-wrap gap-2">
+      <AgentEntityChip v-for="c in people" :key="agentCardKey(c)" :card="c" />
     </div>
 
     <AgentTagChips v-if="tags.length" :tags="tags" />

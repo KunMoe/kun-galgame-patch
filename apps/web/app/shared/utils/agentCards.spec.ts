@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  agentCardFact,
   agentCardHref,
+  agentCardLayout,
   agentCardIsWork,
   agentCardPreviewable,
   agentCardRating,
   agentCardRatingsText,
   agentCardTitle,
+  agentResourceChips,
   agentTagChips
 } from './agentCards'
 
@@ -108,5 +111,40 @@ describe('agentTagChips', () => {
         card({})
       ])
     ).toEqual([{ id: '5', name: '治愈', href: '/galgame/tag/5' }])
+  })
+})
+
+describe('agentCardLayout', () => {
+  it('draws resources, people and companies apart from posters', () => {
+    expect(agentCardLayout({ kind: 'moyu:resource' })).toBe('resource')
+    expect(agentCardLayout({ kind: 'person' })).toBe('entity')
+    expect(agentCardLayout({ kind: 'company' })).toBe('entity')
+    for (const kind of ['work', 'moyu:galgame', 'character', 'series']) {
+      expect(agentCardLayout({ kind })).toBe('poster')
+    }
+  })
+})
+
+describe('agentResourceChips', () => {
+  it('splits the type, language, platform and model facts into chips', () => {
+    const r = card({
+      kind: 'moyu:resource',
+      id: '9',
+      facts: [
+        { label: '类型', value: '人工翻译补丁、修正补丁' },
+        { label: '语言', value: '简体中文' },
+        { label: '平台', value: 'Windows、Android' },
+        { label: '大小', value: '1.2 GB' }
+      ]
+    })
+    expect(agentResourceChips(r).map((c) => [c.value, c.color])).toEqual([
+      ['人工翻译补丁', 'primary'],
+      ['修正补丁', 'primary'],
+      ['简体中文', 'secondary'],
+      ['Windows', 'success'],
+      ['Android', 'success']
+    ])
+    expect(agentCardFact(r, '大小')).toBe('1.2 GB')
+    expect(agentCardFact(r, 'AI 模型')).toBe('')
   })
 })
