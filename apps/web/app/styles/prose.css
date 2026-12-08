@@ -125,8 +125,11 @@
     @apply bg-warning-100 text-warning-800 rounded-sm px-1;
   }
 
-  & code {
+  /* :not(pre) keeps block code out of this rule: a bare `code` also matched pre > code and broke it. */
+  & :not(pre) > code {
     @apply bg-primary/15 rounded-lg px-2 py-0.5 font-mono text-sm;
+    @apply inline-block max-w-full overflow-x-auto overscroll-x-contain align-bottom;
+    overflow-wrap: normal;
   }
 
   & pre {
