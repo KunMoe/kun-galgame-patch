@@ -37,6 +37,7 @@ import (
 	faceService "kun-galgame-patch-api/internal/face/service"
 	"kun-galgame-patch-api/internal/favorite"
 	galgameClient "kun-galgame-patch-api/internal/galgame/client"
+	"kun-galgame-patch-api/internal/history"
 	"kun-galgame-patch-api/internal/im"
 	"kun-galgame-patch-api/internal/infrastructure/cache"
 	cronJobs "kun-galgame-patch-api/internal/infrastructure/cron"
@@ -111,6 +112,7 @@ type App struct {
 	TrustHandler     *trustHandler.TrustHandler
 	RatingHandler    *rating.Handler
 	LibraryHandler   *rating.LibraryHandler
+	HistoryHandler   *history.Handler
 	PermHandler      *permission.Handler
 	EnvHandler       *envconfig.Handler
 
@@ -305,6 +307,8 @@ func New(cfg *config.Config) *App {
 	}
 
 	commonHdl := common.NewHandler(db, galgame, favorites, usrCli, artCli, commentSvc)
+	historyStore := history.NewStore(db)
+	historyHdl := history.NewHandler(history.NewService(historyStore, galgame.V2(), galgame, ratingStore, commonHdl))
 	faceHdl := faceHandler.New(faceService.New(faceRepo.New(db), usrCli, imgCli, artCli, cfg.Site.BaseURL))
 	uploadHdl := uploadPkg.NewHandler(uploadSvc, imgCli, uploadPkg.NewTierStore(settingSvc))
 	repackSvc := repack.New(db, artCli, uploadSvc)
@@ -345,7 +349,8 @@ func New(cfg *config.Config) *App {
 	}
 	permissionStop := permissionSvc.StartRefresher(time.Minute)
 
-	cronStop := cronJobs.Start(db, galgame, imgCli, commentSvc, communityInboxSvc, ratingMirror, repackSvc, archive.NewSweeper(db, artCli))
+	cronStop := cronJobs.Start(db, galgame, imgCli, commentSvc, communityInboxSvc, ratingMirror, repackSvc, archive.NewSweeper(db, artCli),
+		history.NewSync(historyStore, galgame.V2()))
 	pushStop := startActivityPush(cfg, db, communityCli, galgame)
 	stopBackground := func() {
 		permissionStop()
@@ -382,6 +387,7 @@ func New(cfg *config.Config) *App {
 		TrustHandler:     trustHdl,
 		RatingHandler:    ratingHdl,
 		LibraryHandler:   libraryHdl,
+		HistoryHandler:   historyHdl,
 		PermHandler:      permission.NewHandler(permissionSvc),
 		EnvHandler:       envconfig.NewHandler(envconfig.New(db, config.StoreKey()), usrCli),
 		CronStop:         stopBackground,

@@ -258,6 +258,25 @@ func (h *CommonHandler) GetGlobalResources(c fiber.Ctx) error {
 	return response.Paginated(c, resources, total)
 }
 
+func (h *CommonHandler) ResourceCards(ctx context.Context, ids []int, cl string) ([]patchModel.PatchResource, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var rows []patchModel.PatchResource
+	if err := h.db.WithContext(ctx).
+		Where("id IN ? AND status <> 2", ids).
+		Where(utils.LiveWorkResource("patch_resource")).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	rows = enricher.FilterByGalgameContentLimit(ctx, h.galgame, rows, func(r patchModel.PatchResource) int { return r.GalgameID }, cl)
+	patchModel.RenderResourceNotes(rows)
+	h.attachResourceUsers(ctx, rows)
+	h.attachPatchSummaries(ctx, rows)
+	patchModel.StripResourceSecrets(rows)
+	return rows, nil
+}
+
 func (h *CommonHandler) GetResourceDetail(c fiber.Ctx) error {
 	cl := utils.ContentLimitForListBrowse(c)
 

@@ -34,6 +34,10 @@ const {
 
 const resource = computed(() => detail.value?.resource ?? null)
 
+useViewBeacon(() =>
+  resource.value ? `/history/resource/${resource.value.id}` : null
+)
+
 const noteHtml = computed(() => resource.value?.note_html ?? '')
 
 const patchName = computed(() =>

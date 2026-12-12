@@ -29,6 +29,11 @@ type RepackPurge interface {
 	Purge(ctx context.Context) (int, error)
 }
 
+type HistorySync interface {
+	Configured() bool
+	Sync(ctx context.Context) (int, error)
+}
+
 type ArchiveListing interface {
 	Configured() bool
 	Run(ctx context.Context) (archive.Summary, error)
@@ -43,6 +48,7 @@ func Start(
 	ratings RatingSync,
 	repacks RepackPurge,
 	listings ArchiveListing,
+	history HistorySync,
 ) func() {
 	loc, locErr := time.LoadLocation("Asia/Shanghai")
 	if locErr != nil || loc == nil {
@@ -206,6 +212,24 @@ func Start(
 		}))
 		if _, err := c.AddJob("@every 1m", job); err != nil {
 			slog.Error("注册压缩包目录读取任务失败", "error", err)
+		}
+	}
+
+	if history != nil && history.Configured() {
+		job := cron.NewChain(cron.SkipIfStillRunning(cron.DiscardLogger)).Then(cron.FuncJob(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			n, err := history.Sync(ctx)
+			if err != nil {
+				slog.Error("浏览记录开关同步失败", "error", err, "applied", n)
+				return
+			}
+			if n > 0 {
+				slog.Info("浏览记录开关同步完成", "applied", n)
+			}
+		}))
+		if _, err := c.AddJob("@every 1m", job); err != nil {
+			slog.Error("注册浏览记录开关同步任务失败", "error", err)
 		}
 	}
 
