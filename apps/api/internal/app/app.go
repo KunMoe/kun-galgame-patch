@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"kun-galgame-patch-api/internal/account"
 	adminHandler "kun-galgame-patch-api/internal/admin/handler"
 	adminRepo "kun-galgame-patch-api/internal/admin/repository"
 	adminService "kun-galgame-patch-api/internal/admin/service"
@@ -350,7 +351,7 @@ func New(cfg *config.Config) *App {
 	permissionStop := permissionSvc.StartRefresher(time.Minute)
 
 	cronStop := cronJobs.Start(db, galgame, imgCli, commentSvc, communityInboxSvc, ratingMirror, repackSvc, archive.NewSweeper(db, artCli),
-		history.NewSync(historyStore, galgame.V2()))
+		history.NewSync(historyStore, galgame.V2()), account.NewDeletionSync(db, usrCli, adminSvc))
 	pushStop := startActivityPush(cfg, db, communityCli, galgame)
 	stopBackground := func() {
 		permissionStop()

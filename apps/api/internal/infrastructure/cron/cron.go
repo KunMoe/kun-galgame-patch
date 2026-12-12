@@ -34,6 +34,10 @@ type HistorySync interface {
 	Sync(ctx context.Context) (int, error)
 }
 
+type AccountDeletionSync interface {
+	Sync(ctx context.Context) (int, error)
+}
+
 type ArchiveListing interface {
 	Configured() bool
 	Run(ctx context.Context) (archive.Summary, error)
@@ -49,6 +53,7 @@ func Start(
 	repacks RepackPurge,
 	listings ArchiveListing,
 	history HistorySync,
+	deletions AccountDeletionSync,
 ) func() {
 	loc, locErr := time.LoadLocation("Asia/Shanghai")
 	if locErr != nil || loc == nil {
@@ -230,6 +235,24 @@ func Start(
 		}))
 		if _, err := c.AddJob("@every 1m", job); err != nil {
 			slog.Error("注册浏览记录开关同步任务失败", "error", err)
+		}
+	}
+
+	if deletions != nil {
+		job := cron.NewChain(cron.SkipIfStillRunning(cron.DiscardLogger)).Then(cron.FuncJob(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			n, err := deletions.Sync(ctx)
+			if err != nil {
+				slog.Error("已注销账号清理失败", "error", err, "purged", n)
+				return
+			}
+			if n > 0 {
+				slog.Info("已注销账号清理完成", "purged", n)
+			}
+		}))
+		if _, err := c.AddJob("@every 1h", job); err != nil {
+			slog.Error("注册已注销账号清理任务失败", "error", err)
 		}
 	}
 

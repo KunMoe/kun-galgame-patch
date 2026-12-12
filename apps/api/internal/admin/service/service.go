@@ -194,6 +194,32 @@ func (s *AdminService) PurgeUser(ctx context.Context, userID int, purgeOwnedPatc
 	return res, nil
 }
 
+// PurgeDeletedAccount erases an account deleted at NextMoe. It leaves comments
+// alone: community purges the author on every tenant itself.
+func (s *AdminService) PurgeDeletedAccount(ctx context.Context, userID int) error {
+	uuids, err := s.repo.CollectUserArtifactUUIDs(userID, false)
+	if err != nil {
+		return err
+	}
+	handedOver, err := s.repo.PurgeUser(userID, false, 0)
+	if err != nil {
+		return err
+	}
+	if len(uuids) > 0 {
+		s.patch.SoftDeleteArtifacts(ctx, uuids)
+	}
+	revoked := 0
+	if s.rdb != nil {
+		if revoked, err = middleware.RevokeUserSessions(ctx, s.rdb, userID); err != nil {
+			return err
+		}
+	}
+	if len(uuids) > 0 || handedOver > 0 || revoked > 0 {
+		slog.Info("已注销账号的数据已清除", "user_id", userID, "artifacts", len(uuids), "patches_handed_over", handedOver, "sessions_revoked", revoked)
+	}
+	return nil
+}
+
 func (s *AdminService) GetAllPatches(search string, page, limit int) ([]patchModel.Patch, int64, error) {
 	return s.repo.GetAllPatches(search, (page-1)*limit, limit)
 }
