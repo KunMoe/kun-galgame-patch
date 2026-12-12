@@ -275,6 +275,8 @@ func (r *AdminRepository) CollectUserArtifactUUIDs(userID int, includeOwnedPatch
 	return out, nil
 }
 
+// PurgeUser with heirUID 0 has no fallback owner: a kept page goes to its
+// earliest other publisher, and a page with none is deleted.
 func (r *AdminRepository) PurgeUser(userID int, purgeOwnedPatches bool, heirUID int) (int64, error) {
 	var handedOver int64
 	err := r.db.Transaction(func(tx *gorm.DB) error {
@@ -352,6 +354,11 @@ func (r *AdminRepository) PurgeUser(userID int, purgeOwnedPatches bool, heirUID 
 				return err
 			}
 		} else if ownedPatches > 0 {
+			if heirUID == 0 {
+				if err := deleteUnclaimablePages(tx, userID); err != nil {
+					return err
+				}
+			}
 			res := tx.Exec(
 				`UPDATE patch SET user_id = COALESCE((
 					SELECT r.user_id FROM patch_resource r
@@ -370,6 +377,11 @@ func (r *AdminRepository) PurgeUser(userID int, purgeOwnedPatches bool, heirUID 
 			return err
 		}
 
+		for _, table := range []string{"user_permission_override", "browsing_history_control"} {
+			if err := tx.Exec(`DELETE FROM `+table+` WHERE user_id = ?`, userID).Error; err != nil {
+				return err
+			}
+		}
 		if err := tx.Delete(&authModel.User{}, userID).Error; err != nil {
 			return err
 		}
@@ -394,6 +406,26 @@ func (r *AdminRepository) PurgeUser(userID int, purgeOwnedPatches bool, heirUID 
 		return nil
 	})
 	return handedOver, err
+}
+
+// deleteUnclaimablePages drops the pages the user owns that hold no one else's
+// resource: once the user's own resources go they are empty, and there is no
+// one to hand them to.
+func deleteUnclaimablePages(tx *gorm.DB, userID int) error {
+	const orphan = `p.user_id = ? AND NOT EXISTS (
+		SELECT 1 FROM patch_resource o WHERE o.galgame_id = p.id AND o.user_id <> p.user_id)`
+	for _, q := range []string{
+		`DELETE FROM user_message m USING patch p WHERE ` + orphan + `
+		   AND (m.link = '/galgame/' || p.id OR m.link LIKE '/galgame/' || p.id || '?%')`,
+		`DELETE FROM user_message m USING patch_resource r JOIN patch p ON p.id = r.galgame_id WHERE ` + orphan + `
+		   AND (m.link = '/resource/' || r.id OR m.link LIKE '/resource/' || r.id || '#%')`,
+		`DELETE FROM patch p WHERE ` + orphan,
+	} {
+		if err := tx.Exec(q, userID).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func unionInts(slices ...[]int) []int {
