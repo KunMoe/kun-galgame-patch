@@ -35,6 +35,7 @@ onMounted(() => {
     <KunMessageProvider />
     <KunAlertProvider />
     <LazyReportModal />
+    <LazyUserBrowsingHistoryDrawer />
     <NuxtLayout>
       <NuxtPage :keepalive="kunKeepaliveConfig" />
     </NuxtLayout>

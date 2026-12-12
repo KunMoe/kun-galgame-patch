@@ -189,6 +189,15 @@ func (a *App) RegisterRoutes() {
 	userRoutes.Get("/privacy", auth, a.LibraryHandler.GetPrivacy)
 	userRoutes.Patch("/privacy", auth, a.LibraryHandler.SetPrivacy)
 
+	historyRoutes := api.Group("/history", auth)
+	historyRoutes.Get("/setting", a.HistoryHandler.GetSetting)
+	historyRoutes.Put("/setting", a.HistoryHandler.PutSetting)
+	historyRoutes.Get("/work", a.HistoryHandler.Works)
+	historyRoutes.Get("/resource", a.HistoryHandler.Resources)
+	historyRoutes.Put("/work/:id", a.HistoryHandler.RecordWork)
+	historyRoutes.Put("/resource/:id", a.HistoryHandler.RecordResource)
+	historyRoutes.Delete("", a.HistoryHandler.Clear)
+
 	userRoutes.Get("/:id", optionalAuth, a.UserHandler.GetUserInfo)
 	userRoutes.Get("/:id/floating", a.UserHandler.GetUserFloating)
 	userRoutes.Get("/:id/patch", a.UserHandler.GetUserPatches)

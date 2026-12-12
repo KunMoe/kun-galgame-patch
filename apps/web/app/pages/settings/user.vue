@@ -261,6 +261,13 @@ const currentAvatarUrl = computed(() => {
 
       <KunCard :bordered="true">
         <template #header>
+          <h2 class="px-1 pt-1 text-xl font-medium">浏览记录</h2>
+        </template>
+        <UserBrowsingHistorySetting />
+      </KunCard>
+
+      <KunCard :bordered="true">
+        <template #header>
           <h2 class="px-1 pt-1 text-xl font-medium">消息通知设置</h2>
         </template>
         <div class="space-y-4 text-sm">

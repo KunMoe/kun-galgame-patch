@@ -32,6 +32,12 @@ watch(
 
 const closeMenu = () => popover.value?.close()
 
+const historyOpen = useBrowsingHistoryDrawer()
+const openHistory = () => {
+  popover.value?.close()
+  historyOpen.value = true
+}
+
 const openModal = (target: 'log' | 'logout' | 'creator') => {
   popover.value?.close()
   if (target === 'log') logOpen.value = true
@@ -147,6 +153,14 @@ const handleCheckIn = async () => {
         <KunIcon name="lucide:user-round" class="size-4" />
         用户主页
       </NuxtLink>
+      <button
+        type="button"
+        class="hover:bg-default-100 flex w-full items-center gap-2 rounded px-2 py-2 text-sm"
+        @click="openHistory"
+      >
+        <KunIcon name="lucide:history" class="size-4" />
+        浏览记录
+      </button>
       <button
         type="button"
         class="hover:bg-default-100 flex w-full items-center gap-2 rounded px-2 py-2 text-sm"
