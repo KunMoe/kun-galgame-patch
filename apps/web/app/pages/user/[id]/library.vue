@@ -77,10 +77,12 @@ const emptyText = computed(() => {
     : 'TA 还没有标记过游戏'
 })
 
-const formatPlaytime = (minutes: number) =>
-  minutes < 60
-    ? `${minutes} 分钟`
-    : `${Math.round((minutes / 60) * 10) / 10} 小时`
+const formatPlaytime = (minutes: number) => {
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  if (!hours) return `${rest} 分钟`
+  return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`
+}
 </script>
 
 <template>
