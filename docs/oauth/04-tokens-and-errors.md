@@ -112,7 +112,7 @@ Header 携带 `typ: at+jwt`（RFC 9068 access token 类型标记）。**所有�
 | 10004 | 400 | 邮箱或密码错误 | 登录或 `PUT /auth/password` 时旧密码不匹配 |
 | 10005 | 401 | 用户不存在 | UUID 对应的用户不存在（账号被硬删等罕见情况） |
 | 10006 | 400 | 该邮箱已被注册 | 改邮箱 / 注册（send-code 或 register 阶段）时邮箱已存在 |
-| 10007 | 400 | 用户名已存在 | PATCH /auth/me 改 name / 注册时用户名重复 |
+| 10007 | 400 | 用户名已存在 | PATCH /auth/me 改 name / 注册时用户名重复（不区分大小写：`Kun` 与 `kun` 算同名） |
 | 10010 | 400 | 验证码无效 | 改邮箱 / 注册时 6 位码错误（或与 send-code 时提交的 email 不一致） |
 | 10011 | 400 | 验证码已过期 | 验证码过期（默认 15 分钟，由 `KUN_AUTH_VERIFICATION_CODE_TTL_MINUTES` 控制）或从未请求；常见来源：用户修改了 email 后没重发码 |
 | 10012 | 400 | 邮箱验证码发送过于频繁 | 上一次 send-code 距今不足限流间隔（改邮箱按 user 限流 / 注册按 email 限流） |
