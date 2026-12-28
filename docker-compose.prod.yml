@@ -136,28 +136,23 @@ services:
         limits:
           memory: 2560m
 
-  # DB migrations — runs automatically on every `up`, BEFORE moyu-api (which
-  # depends_on it completing). `-yes` = non-interactive (apply all pending, no
-  # confirm prompt). pull_policy: always so each deploy gets the fresh image with
-  # any newly-added migrations baked in. Idempotent + near-instant when nothing
-  # is pending; a failed migration blocks the API from starting (intended — never
-  # serve an un-migrated schema). NOT in the `jobs` profile so plain `up` runs it.
-  # Manual run still works: `docker compose -f docker-compose.prod.yml run --rm migrate -dir=down`.
+  # DB migrations (goose, embedded in the binary) — runs on every `up`, BEFORE
+  # moyu-api, which depends_on it completing. A failed migration keeps the API
+  # from starting on a schema it does not know. NOT in the `jobs` profile so
+  # plain `up` runs it. By hand:
+  #   docker compose -f docker-compose.prod.yml run --rm migrate status
   migrate:
     image: ghcr.io/kunmoe/moyu-migrate:latest
     pull_policy: always
     environment: { <<: *moyu-api-env }
-    # -path /migrations is EXPLICIT (not relying on CWD): the image's WORKDIR is
-    # /home/nonroot, so the binary's default relative "migrations" would find
-    # nothing and silently apply zero migrations. -yes = non-interactive.
-    command: ["-path", "/migrations", "-yes"]
+    command: ["up"]
     restart: "no"
 
   # ─────────────────────── one-off jobs (profile: jobs) ──────────────────────
   # Run AFTER infra postgres up + kungalgame_patch exists.
 
-  # All cmd/* binaries (migrate-oauth-prep / remap-patch-ids / backfill-release-date):
-  #   docker compose -f docker-compose.prod.yml --profile jobs run --rm tools remap-patch-ids
+  # All cmd/* binaries (config-secrets / import-saves / catalog-mirror-sync / ...):
+  #   docker compose -f docker-compose.prod.yml --profile jobs run --rm tools image-audit
   tools:
     image: ghcr.io/kunmoe/moyu-tools:latest
     pull_policy: always

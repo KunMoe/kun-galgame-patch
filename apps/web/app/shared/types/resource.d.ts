@@ -1,4 +1,4 @@
-// Matches apps/api/internal/patch/model/model.go PatchResource.
+// Matches apps/api/internal/platform/patch/model/model.go PatchResource.
 interface PatchResource {
   id: number
   storage: string
@@ -40,7 +40,7 @@ interface PatchResource {
   created: string
   // `update_time` is the canonical 更改时间: creation time on insert, bumped
   // to now() only on a real re-edit (matches next-api update_time: new Date()).
-  // `updated` is gorm autoUpdateTime — bumps on ANY row write (incl.
+  // `updated` bumps on ANY row write (incl.
   // download/like increments), so it is NOT a reliable edit timestamp.
   update_time?: Date | string
   updated: string

@@ -94,10 +94,6 @@ type CommunityConfig struct {
 	ClientSecret string
 }
 
-func (c CommunityConfig) Configured() bool {
-	return c.BaseURL != "" && c.ClientID != "" && c.ClientSecret != ""
-}
-
 // ChatConfig points at NextMoe's chat service, which holds every direct message;
 // /api/v1/im relays to it under the session's own token.
 //

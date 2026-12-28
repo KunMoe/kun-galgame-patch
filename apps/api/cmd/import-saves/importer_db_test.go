@@ -3,16 +3,15 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"testing"
 	"time"
 
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -51,22 +50,15 @@ func (f *fakeFiles) UploadFile(_ context.Context, _, _ string, size int64, _ int
 
 func (*fakeFiles) Delete(context.Context, string) error { return nil }
 
-func savesDB(t *testing.T) *gorm.DB {
+func savesDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testdb.Open(t)
 	works := []int{newWork, livedWork, stubWork, deletedWork, missingWork}
 	clean := func() {
-		db.Exec(`DELETE FROM activity_push_queue WHERE key LIKE 'patch_resource:%' AND split_part(key, ':', 2)::int IN
-			(SELECT id FROM patch_resource WHERE galgame_id IN ?)`, works)
-		db.Exec(`DELETE FROM patch WHERE id IN ?`, works)
-		db.Exec(`DELETE FROM "user" WHERE id IN ?`, []int{testUser, otherUser})
+		testdb.Exec(t, db, `DELETE FROM activity_push_queue WHERE key LIKE 'patch_resource:%' AND split_part(key, ':', 2)::int IN
+			(SELECT id FROM patch_resource WHERE galgame_id = ANY($1))`, works)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id = ANY($1)`, works)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = ANY($1)`, []int{testUser, otherUser})
 	}
 	clean()
 	t.Cleanup(clean)
@@ -79,9 +71,7 @@ func savesDB(t *testing.T) *gorm.DB {
 		`INSERT INTO patch (id, vndb_id, user_id, is_stub, created, updated) VALUES (1499999953, 'v-saves-stub', 1499999956, true, now(), now())`,
 		`INSERT INTO patch (id, vndb_id, user_id, catalog_deleted_at, created, updated) VALUES (1499999954, 'v-saves-deleted', 1499999956, now(), now(), now())`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
 	return db
 }
@@ -103,13 +93,11 @@ type pageRow struct {
 	ResourceUpdateTime time.Time
 }
 
-func page(t *testing.T, db *gorm.DB, id int) pageRow {
+func page(t *testing.T, db *pgxpool.Pool, id int) pageRow {
 	t.Helper()
 	var p pageRow
-	if err := db.Raw(`SELECT user_id, published, is_stub, resource_count, contribute_count, type::text AS type,
-		created, updated, resource_update_time FROM patch WHERE id = ?`, id).Scan(&p).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &p, `SELECT user_id, published, is_stub, resource_count, contribute_count, type::text AS type,
+		created, updated, resource_update_time FROM patch WHERE id = $1`, id)
 	return p
 }
 
@@ -167,11 +155,9 @@ func TestImportDatesEverythingItCreatesAndNotifiesNobody(t *testing.T) {
 		UpdateTime time.Time
 		Backfill   *bool
 	}
-	if err := db.Raw(`SELECT r.created, r.updated, r.update_time, q.backfill FROM patch_resource r
+	testdb.Read(t, db, &res, `SELECT r.created, r.updated, r.update_time, q.backfill FROM patch_resource r
 		LEFT JOIN activity_push_queue q ON q.key = 'patch_resource:' || r.id
-		WHERE r.user_id = ? ORDER BY r.id`, testUser).Scan(&res).Error; err != nil {
-		t.Fatal(err)
-	}
+		WHERE r.user_id = $1 ORDER BY r.id`, testUser)
 	if len(res) != 4 {
 		t.Fatalf("want 4 imported saves, got %d", len(res))
 	}

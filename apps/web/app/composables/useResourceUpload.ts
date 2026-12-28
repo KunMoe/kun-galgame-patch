@@ -1,4 +1,4 @@
-// Drives the patch-resource upload flow (apps/api/internal/common/upload).
+// Drives the patch-resource upload flow (apps/api/internal/platform/upload).
 //
 // One server-driven flow — the artifact service decides single-PUT vs multipart
 // and the part size; the client obeys the Init response (never hardcodes a chunk

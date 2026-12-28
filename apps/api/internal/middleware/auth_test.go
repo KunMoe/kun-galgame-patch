@@ -4,256 +4,113 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/testutil"
-	"kun-galgame-patch-api/pkg/config"
-	"kun-galgame-patch-api/pkg/response"
+	"kun-galgame-patch-api/pkg/perm"
 
-	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestAuth_NoSession(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/protected", middleware.Auth(ta.RDB, oauthCfg), func(c fiber.Ctx) error {
-		return c.JSON(response.Response{Code: 0, Message: "OK"})
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
-	resp, err := ta.App.Test(req)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-
-	r := testutil.ParseResponse(t, resp)
-	assert.Equal(t, 40100, r.Code)
+func whoami(ctx context.Context, _ *struct{}) (*int, error) {
+	id := middleware.GetUserID(ctx)
+	return &id, nil
 }
 
-func TestAuth_ValidSession(t *testing.T) {
+func TestUserAndViewer(t *testing.T) {
 	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
+	httpapi.Get(ta.User(), "/user", "", whoami)
+	httpapi.Get(ta.Viewer(), "/viewer", "", whoami)
+	live := ta.CreateTestSession(t, 42, "user")
 
-	ta.App.Get("/protected", middleware.Auth(ta.RDB, oauthCfg), func(c fiber.Ctx) error {
-		user := middleware.MustGetUser(c)
-		return c.JSON(response.Response{Code: 0, Message: "OK", Data: user.ID})
-	})
-
-	sessionID := ta.CreateTestSession(t, 1, "user")
-	resp := ta.Request(t, http.MethodGet, "/protected", "", sessionID)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	r := testutil.ParseResponse(t, resp)
-	assert.Equal(t, 0, r.Code)
-}
-
-func TestAuth_ExpiredSession(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/protected", middleware.Auth(ta.RDB, oauthCfg), func(c fiber.Ctx) error {
-		return c.JSON(response.Response{Code: 0, Message: "OK"})
-	})
-
-	resp := ta.Request(t, http.MethodGet, "/protected", "", "nonexistent-session")
-	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-
-	r := testutil.ParseResponse(t, resp)
-	assert.Equal(t, 40101, r.Code)
-}
-
-func TestOptionalAuth_NoSession(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/optional", middleware.OptionalAuth(ta.RDB, oauthCfg), func(c fiber.Ctx) error {
-		userID := middleware.GetUserID(c)
-		return c.JSON(response.Response{Code: 0, Data: userID})
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/optional", nil)
-	resp, err := ta.App.Test(req)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	r := testutil.ParseResponse(t, resp)
-	assert.Equal(t, 0, r.Code)
-	assert.Equal(t, float64(0), r.Data)
-}
-
-func TestOptionalAuth_ValidSession(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/optional", middleware.OptionalAuth(ta.RDB, oauthCfg), func(c fiber.Ctx) error {
-		userID := middleware.GetUserID(c)
-		return c.JSON(response.Response{Code: 0, Data: userID})
-	})
-
-	sessionID := ta.CreateTestSession(t, 42, "user")
-	resp := ta.Request(t, http.MethodGet, "/optional", "", sessionID)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	r := testutil.ParseResponse(t, resp)
-	assert.Equal(t, float64(42), r.Data)
-}
-
-func TestRequireRole_InsufficientRole(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/admin",
-		middleware.Auth(ta.RDB, oauthCfg),
-		middleware.RequireRole("admin"),
-		func(c fiber.Ctx) error {
-			return c.JSON(response.Response{Code: 0, Message: "admin"})
-		},
-	)
-
-	sessionID := ta.CreateTestSession(t, 1, "user")
-	resp := ta.Request(t, http.MethodGet, "/admin", "", sessionID)
-	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
-
-	r := testutil.ParseResponse(t, resp)
-	assert.Equal(t, 40300, r.Code)
-}
-
-func TestRequireRole_SufficientRole(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/admin",
-		middleware.Auth(ta.RDB, oauthCfg),
-		middleware.RequireRole("admin", "moderator"),
-		func(c fiber.Ctx) error {
-			return c.JSON(response.Response{Code: 0, Message: "admin"})
-		},
-	)
-
-	sessionID := ta.CreateTestSession(t, 1, "moderator")
-	resp := ta.Request(t, http.MethodGet, "/admin", "", sessionID)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	r := testutil.ParseResponse(t, resp)
-	assert.Equal(t, 0, r.Code)
-}
-
-func TestRequireRole_SiteRoleGrantsModerator(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/mod",
-		middleware.Auth(ta.RDB, oauthCfg),
-		middleware.RequireRole(middleware.ModeratorRoles...),
-		func(c fiber.Ctx) error {
-			return c.JSON(response.Response{Code: 0, Message: "mod"})
-		},
-	)
-
-	sessionID := ta.CreateTestSessionSiteRoles(t, 1, nil, []string{"moderator"})
-	resp := ta.Request(t, http.MethodGet, "/mod", "", sessionID)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	r := testutil.ParseResponse(t, resp)
-	assert.Equal(t, 0, r.Code)
-}
-
-func TestRequireRole_SiteModeratorDeniedAdmin(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/admin",
-		middleware.Auth(ta.RDB, oauthCfg),
-		middleware.RequireRole(middleware.SuperAdminRoles...),
-		func(c fiber.Ctx) error {
-			return c.JSON(response.Response{Code: 0, Message: "admin"})
-		},
-	)
-
-	sessionID := ta.CreateTestSessionSiteRoles(t, 1, nil, []string{"moderator"})
-	resp := ta.Request(t, http.MethodGet, "/admin", "", sessionID)
-	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
-}
-
-func TestCreateSession_And_DestroySession(t *testing.T) {
-	ta := testutil.NewTestApp(t)
-
-	var capturedCookie string
-
-	ta.App.Post("/login", func(c fiber.Ctx) error {
-		session := &middleware.SessionData{
-			UserInfo: middleware.UserInfo{ID: 99, Sub: "test-sub"},
-		}
-		return middleware.CreateSession(c, ta.RDB, session)
-	})
-
-	ta.App.Post("/logout", func(c fiber.Ctx) error {
-		return middleware.DestroySession(c, ta.RDB)
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/login", nil)
-	resp, err := ta.App.Test(req)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	for _, cookie := range resp.Cookies() {
-		if cookie.Name == middleware.SessionCookieName {
-			capturedCookie = cookie.Value
-		}
+	for _, tc := range []struct {
+		name, path, session string
+		status, code        int
+		data                any
+	}{
+		{"no session", "/user", "", 401, 40100, nil},
+		{"a session that is gone", "/user", "nonexistent-session", 401, 40101, nil},
+		{"a live session", "/user", live, 200, 0, float64(42)},
+		{"anonymous viewer", "/viewer", "", 200, 0, float64(0)},
+		{"a viewer whose session is gone", "/viewer", "nonexistent-session", 200, 0, float64(0)},
+		{"a signed-in viewer", "/viewer", live, 200, 0, float64(42)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := ta.Request(t, http.MethodGet, tc.path, "", tc.session)
+			got := testutil.ParseResponse(t, resp)
+			assert.Equal(t, tc.status, resp.StatusCode)
+			assert.Equal(t, tc.code, got.Code)
+			assert.Equal(t, tc.data, got.Data)
+		})
 	}
-	assert.NotEmpty(t, capturedCookie)
+}
 
-	val, err := ta.RDB.Get(context.Background(), middleware.SessionPrefix+capturedCookie).Result()
+func TestNeedReadsBothRoleSets(t *testing.T) {
+	ta := testutil.NewTestApp(t)
+	httpapi.Get(ta.User().Need(perm.TrustReview), "/moderate", "", whoami)
+	httpapi.Get(ta.User().Need(perm.SettingManage), "/administer", "", whoami)
+
+	user := ta.CreateTestSession(t, 1, "user")
+	moderator := ta.CreateTestSession(t, 2, "moderator")
+	siteModerator := ta.CreateTestSessionSiteRoles(t, 3, nil, []string{"moderator"})
+	admin := ta.CreateTestSession(t, 4, "admin")
+
+	for _, tc := range []struct {
+		name, path, session string
+		status              int
+	}{
+		{"a reader is refused", "/moderate", user, http.StatusForbidden},
+		{"a moderator may moderate", "/moderate", moderator, http.StatusOK},
+		{"a site role counts like a global one", "/moderate", siteModerator, http.StatusOK},
+		{"a site moderator is no admin", "/administer", siteModerator, http.StatusForbidden},
+		{"an admin may administer", "/administer", admin, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := ta.Request(t, http.MethodGet, tc.path, "", tc.session)
+			assert.Equal(t, tc.status, resp.StatusCode)
+			if tc.status == http.StatusForbidden {
+				assert.Equal(t, 40300, testutil.ParseResponse(t, resp).Code)
+			}
+		})
+	}
+}
+
+func TestCreateSessionThenDestroySession(t *testing.T) {
+	ta := testutil.NewTestApp(t)
+	ctx := t.Context()
+
+	cookie, err := middleware.CreateSession(ctx, ta.RDB, &middleware.SessionData{UserInfo: middleware.UserInfo{ID: 99, Sub: "test-sub"}})
 	require.NoError(t, err)
-	assert.NotEmpty(t, val)
+	assert.Equal(t, middleware.SessionCookieName, cookie.Name)
+	assert.True(t, cookie.HttpOnly)
 
+	raw, err := ta.RDB.Get(ctx, middleware.SessionPrefix+cookie.Value).Bytes()
+	require.NoError(t, err)
 	var session middleware.SessionData
-	json.Unmarshal([]byte(val), &session)
+	require.NoError(t, json.Unmarshal(raw, &session))
 	assert.Equal(t, 99, session.ID)
 
-	logoutReq := httptest.NewRequest(http.MethodPost, "/logout", nil)
-	logoutReq.AddCookie(&http.Cookie{Name: middleware.SessionCookieName, Value: capturedCookie})
-	logoutResp, err := ta.App.Test(logoutReq)
-	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, logoutResp.StatusCode)
-
-	_, err = ta.RDB.Get(context.Background(), middleware.SessionPrefix+capturedCookie).Result()
-	assert.Error(t, err)
+	assert.Negative(t, middleware.DestroySession(ctx, ta.RDB, cookie.Value).MaxAge)
+	assert.Error(t, ta.RDB.Get(ctx, middleware.SessionPrefix+cookie.Value).Err())
 }
 
-func TestGetUser_Helpers(t *testing.T) {
+func TestIdentityHelpers(t *testing.T) {
+	assert.Nil(t, middleware.GetUser(t.Context()))
+	assert.Empty(t, middleware.GetAccessToken(t.Context()))
+
 	ta := testutil.NewTestApp(t)
-	oauthCfg := config.OAuthConfig{}
-
-	ta.App.Get("/helpers", middleware.Auth(ta.RDB, oauthCfg), func(c fiber.Ctx) error {
-		user := middleware.GetUser(c)
-		must := middleware.MustGetUser(c)
-		userID := middleware.GetUserID(c)
-		roles := middleware.GetRoles(c)
-		isMod := middleware.HasRole(c, "moderator")
-
-		return c.JSON(map[string]any{
-			"user_nil": user == nil,
-			"must_nil": must == nil,
-			"userID":   userID,
-			"roles":    roles,
-			"is_mod":   isMod,
-		})
+	type seen struct {
+		ID        int      `json:"id"`
+		Roles     []string `json:"roles"`
+		Moderator bool     `json:"moderator"`
+	}
+	httpapi.Get(ta.User(), "/helpers", "", func(ctx context.Context, _ *struct{}) (*seen, error) {
+		return &seen{middleware.MustGetUser(ctx).ID, middleware.EffectiveRoles(ctx), middleware.HasRole(ctx, "moderator")}, nil
 	})
-
-	sessionID := ta.CreateTestSession(t, 7, "moderator")
-	resp := ta.Request(t, http.MethodGet, "/helpers", "", sessionID)
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	body := testutil.ReadBody(t, resp)
-	var result map[string]any
-	json.Unmarshal([]byte(body), &result)
-	assert.Equal(t, false, result["user_nil"])
-	assert.Equal(t, false, result["must_nil"])
-	assert.Equal(t, float64(7), result["userID"])
-	assert.Equal(t, true, result["is_mod"])
+	session := ta.CreateTestSessionSiteRoles(t, 7, []string{"user"}, []string{"moderator"})
+	got := testutil.ParseResponse(t, ta.Request(t, http.MethodGet, "/helpers", "", session))
+	assert.Equal(t, map[string]any{"id": float64(7), "roles": []any{"user", "moderator"}, "moderator": true}, got.Data)
 }

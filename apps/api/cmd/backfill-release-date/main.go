@@ -8,12 +8,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
 	"kun-galgame-patch-api/internal/infrastructure/database"
-	patchModel "kun-galgame-patch-api/internal/patch/model"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/logger"
-	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/joho/godotenv"
 )
@@ -29,16 +28,17 @@ func main() {
 	cfg := config.Load()
 	logger.Init(cfg.Server.Mode)
 
-	db := database.NewPostgres(cfg.Database, cfg.Server.Mode)
-	galgame := galgameClient.NewWithKey(cfg.NextMoeAPI.BaseURL, cfg.NextMoeAPI.APIKey)
 	ctx := context.Background()
-
-	var ids []int
-	q := db.Model(&patchModel.Patch{})
-	if *onlyNull {
-		q = q.Where("release_date IS NULL")
+	db, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		slog.Error("连接数据库失败", "error", err)
+		os.Exit(1)
 	}
-	if err := q.Order("id").Pluck("id", &ids).Error; err != nil {
+	defer db.Close()
+	galgame := galgameClient.NewWithKey(cfg.NextMoeAPI.BaseURL, cfg.NextMoeAPI.APIKey)
+	ids, err := database.Column[int](ctx, db,
+		`SELECT id FROM patch WHERE NOT $1::bool OR release_date IS NULL ORDER BY id`, *onlyNull)
+	if err != nil {
 		slog.Error("拉取 patch id 失败", "error", err)
 		os.Exit(1)
 	}
@@ -70,7 +70,7 @@ func main() {
 				noDate.Add(1)
 				return
 			}
-			d := utils.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
+			d := filter.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
 			if d == nil {
 				noDate.Add(1)
 				return
@@ -79,8 +79,7 @@ func main() {
 				updated.Add(1)
 				return
 			}
-			if err := db.Model(&patchModel.Patch{}).Where("id = ?", id).
-				Update("release_date", d).Error; err != nil {
+			if _, err := db.Exec(ctx, `UPDATE patch SET release_date = $1, updated = now() WHERE id = $2`, d, id); err != nil {
 				slog.Warn("更新 release_date 失败", "id", id, "error", err)
 				failed.Add(1)
 				return

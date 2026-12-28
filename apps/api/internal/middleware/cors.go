@@ -1,39 +1,76 @@
 package middleware
 
 import (
+	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
-	"kun-galgame-patch-api/internal/face"
 	"kun-galgame-patch-api/pkg/config"
-
-	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/cors"
 )
 
-func CORS(cfg config.CORSConfig) fiber.Handler {
-	return cors.New(cors.Config{
-		// Two paths bring their own policy. /api/v1/hikari answers a partner
-		// allowlist by regex; the developer-platform face answers any origin
-		// and sends no credentials, which this policy cannot express at the
-		// same time.
-		Next: func(c fiber.Ctx) bool {
-			return strings.HasPrefix(c.Path(), "/api/v1/hikari") || face.IsPath(c.Path())
-		},
-		AllowOrigins:     splitOrigins(cfg.AllowOrigins),
-		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
-		ExposeHeaders:    []string{"X-Content-Truncated"},
-		AllowCredentials: true,
-		MaxAge:           86400,
+// CORSPolicy answers preflights itself and leaves every other request to next.
+type CORSPolicy struct {
+	// Allow is the origin to echo back, "*", or "" to answer no CORS headers.
+	Allow       func(origin string) string
+	Methods     string
+	Headers     string
+	Expose      string
+	Credentials bool
+}
+
+func (p CORSPolicy) Wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		allowed := ""
+		if origin := r.Header.Get("Origin"); origin != "" {
+			allowed = p.Allow(origin)
+		}
+		if allowed != "*" {
+			h.Add("Vary", "Origin")
+		}
+		if allowed != "" {
+			h.Set("Access-Control-Allow-Origin", allowed)
+			if p.Credentials {
+				h.Set("Access-Control-Allow-Credentials", "true")
+			}
+			if p.Expose != "" {
+				h.Set("Access-Control-Expose-Headers", p.Expose)
+			}
+		}
+		if r.Method != http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if allowed != "" {
+			h.Set("Access-Control-Allow-Methods", p.Methods)
+			h.Set("Access-Control-Allow-Headers", p.Headers)
+			h.Set("Access-Control-Max-Age", "86400")
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 }
 
+func SiteCORS(cfg config.CORSConfig) CORSPolicy {
+	origins := splitOrigins(cfg.AllowOrigins)
+	return CORSPolicy{
+		Allow: func(origin string) string {
+			if slices.Contains(origins, strings.ToLower(origin)) {
+				return origin
+			}
+			return ""
+		},
+		Methods:     "GET, POST, PUT, DELETE, PATCH, OPTIONS",
+		Headers:     "Origin, Content-Type, Accept, Authorization",
+		Expose:      "X-Content-Truncated",
+		Credentials: true,
+	}
+}
+
 func splitOrigins(csv string) []string {
-	parts := strings.Split(csv, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
+	var out []string
+	for p := range strings.SplitSeq(csv, ",") {
+		if p = strings.ToLower(strings.TrimSpace(p)); p != "" {
 			out = append(out, p)
 		}
 	}
@@ -62,27 +99,18 @@ var hikariOriginPatterns = []*regexp.Regexp{
 }
 
 func hikariOriginAllowed(origin string) bool {
-	for _, re := range hikariOriginPatterns {
-		if re.MatchString(origin) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(hikariOriginPatterns, func(re *regexp.Regexp) bool { return re.MatchString(origin) })
 }
 
-func HikariCORS() fiber.Handler {
-	return func(c fiber.Ctx) error {
-		origin := c.Get("Origin")
-		if origin != "" && hikariOriginAllowed(origin) {
-			c.Set("Access-Control-Allow-Origin", origin)
-			c.Set("Vary", "Origin")
-			c.Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-			c.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-			c.Set("Access-Control-Max-Age", "86400")
-		}
-		if c.Method() == fiber.MethodOptions {
-			return c.SendStatus(fiber.StatusNoContent)
-		}
-		return c.Next()
+func HikariCORS() CORSPolicy {
+	return CORSPolicy{
+		Allow: func(origin string) string {
+			if hikariOriginAllowed(origin) {
+				return origin
+			}
+			return ""
+		},
+		Methods: "GET, OPTIONS",
+		Headers: "Content-Type, Authorization",
 	}
 }

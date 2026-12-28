@@ -1,4 +1,4 @@
-// Matches apps/api/internal/common/site_search.go.
+// Matches apps/api/internal/platform/common/site_search.go.
 
 type SearchType = 'all' | 'galgame' | 'entity' | 'resource' | 'user' | 'comment'
 

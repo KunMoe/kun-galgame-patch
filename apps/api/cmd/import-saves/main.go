@@ -21,8 +21,8 @@ import (
 	"sort"
 	"sync"
 
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
 	"kun-galgame-patch-api/internal/infrastructure/database"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/logger"
@@ -71,17 +71,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	db, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		slog.Error("connect to the database", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
 	imp := &importer{
-		db:      database.NewPostgres(cfg.Database, cfg.Server.Mode),
+		db:      db,
 		catalog: galgameClient.NewWithKey(cfg.NextMoeAPI.BaseURL, cfg.NextMoeAPI.APIKey),
 		files:   art,
 		root:    *root,
 		userID:  *userID,
 		dryRun:  *dryRun,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-
 	byWork := map[int][]saveRecord{}
 	for _, r := range recs {
 		byWork[r.WorkID] = append(byWork[r.WorkID], r)

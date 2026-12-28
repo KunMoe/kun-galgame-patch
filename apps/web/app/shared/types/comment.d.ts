@@ -1,4 +1,4 @@
-// PatchSummary mirrors apps/api/internal/patch/model PatchSummary — a compact
+// PatchSummary mirrors apps/api/internal/platform/patch/model PatchSummary — a compact
 // projection of the owning patch attached to comment / resource rows that come
 // from the global lists.
 interface PatchSummary {

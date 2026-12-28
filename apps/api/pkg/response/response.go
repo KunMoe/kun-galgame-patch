@@ -1,57 +1,52 @@
+// Package response is the {code, message, data} envelope every /api/v1 answer
+// travels in. The web app, the bots and letmoe-resource-forge all read it.
 package response
 
 import (
-	"kun-galgame-patch-api/pkg/errors"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
+	"io"
+	"log/slog"
+	"net/http"
 
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-patch-api/pkg/errors"
 )
 
-type Response struct {
-	Code    int    `json:"code"`
+type Envelope[T any] struct {
+	Code    int    `json:"code" doc:"0 on success"`
 	Message string `json:"message"`
-	Data    any    `json:"data"`
+	Data    T      `json:"data"`
 }
 
-type PaginatedData struct {
-	Items any   `json:"items"`
+func OK[T any](data T) Envelope[T] {
+	return Envelope[T]{Message: "OK", Data: data}
+}
+
+type Page[T any] struct {
+	Items []T   `json:"items"`
 	Total int64 `json:"total"`
 }
 
-func OK(c fiber.Ctx, data any) error {
-	return c.JSON(Response{
-		Code:    0,
-		Message: "OK",
-		Data:    data,
-	})
+// A nil list is written as [], which is what the published schema promises.
+var wireFormat = json.JoinOptions(jsonv1.DefaultOptionsV1(), json.FormatNilSliceAsNull(false))
+
+func Encode(w io.Writer, v any) error {
+	return json.MarshalWrite(w, v, wireFormat)
 }
 
-func OKMessage(c fiber.Ctx, msg string) error {
-	return c.JSON(Response{
-		Code:    0,
-		Message: msg,
-		Data:    nil,
-	})
+// Write answers from outside a huma operation: a middleware refusing a request,
+// or the router with nothing to route it to.
+func Write(w http.ResponseWriter, err *errors.AppError) {
+	for name, values := range err.GetHeaders() {
+		w.Header()[name] = values
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(err.HTTPStatus)
+	if werr := Encode(w, err); werr != nil {
+		slog.Debug("the client left before its answer", "error", werr)
+	}
 }
 
-func Paginated(c fiber.Ctx, items any, total int64) error {
-	return c.JSON(Response{
-		Code:    0,
-		Message: "OK",
-		Data:    PaginatedData{Items: items, Total: total},
-	})
-}
-
-func Error(c fiber.Ctx, err *errors.AppError) error {
-	return ErrorData(c, err, nil)
-}
-
-// The envelope's Data slot on a REJECTION. Only a deleted work's page uses it
-// so far, to carry why and when catalog deleted it; everywhere else Data on an
-// error stays null, which is what Error keeps sending.
-func ErrorData(c fiber.Ctx, err *errors.AppError, data any) error {
-	return c.Status(err.HTTPStatus).JSON(Response{
-		Code:    err.Code,
-		Message: err.Message,
-		Data:    data,
-	})
+func PageOf[T any](items []T, total int64) Page[T] {
+	return Page[T]{Items: items, Total: total}
 }

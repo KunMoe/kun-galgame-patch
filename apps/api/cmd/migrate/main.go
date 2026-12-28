@@ -1,238 +1,99 @@
+// Command migrate applies the embedded goose migrations.
+//
+//	migrate up       apply everything pending (the default)
+//	migrate down     roll back the last migration
+//	migrate status   list every migration and when it was applied
 package main
 
 import (
-	"bufio"
-	"database/sql"
-	"flag"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
-	"sort"
-	"strings"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/migrations"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/logger"
 
 	"github.com/joho/godotenv"
+	"github.com/pressly/goose/v3"
 )
 
 func main() {
 	_ = godotenv.Load()
-
-	direction := flag.String("dir", "up", "迁移方向：up 或 down")
-	step := flag.Int("step", 0, "执行迁移的数量（0 = 全部）")
-	migrationsDir := flag.String("path", "migrations", "迁移文件目录")
-	exclude := flag.String("exclude", "", "逗号分隔的跳过前缀，例如 '005,006'")
-	only := flag.String("only", "", "逗号分隔的仅执行前缀，例如 '001'")
-	autoYes := flag.Bool("yes", false, "跳过确认提示（CI 用）")
-	flag.Parse()
-
-	if *direction != "up" && *direction != "down" {
-		fmt.Fprintf(os.Stderr, "错误：-dir 只接受 up 或 down，得到 %q\n", *direction)
-		os.Exit(2)
+	command := "up"
+	switch len(os.Args) {
+	case 1:
+	case 2:
+		command = os.Args[1]
+	default:
+		usage()
 	}
-
-	excludeSet := parseSet(*exclude)
-	onlySet := parseSet(*only)
+	if command != "up" && command != "down" && command != "status" {
+		usage()
+	}
 
 	cfg := config.Load()
 	logger.Init(cfg.Server.Mode)
-
-	db := database.NewPostgres(cfg.Database, cfg.Server.Mode)
-	sqlDB, err := db.DB()
-	if err != nil {
-		slog.Error("获取数据库连接失败", "error", err)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, cfg.Database, command); err != nil {
+		slog.Error("migrate failed", "command", command, "error", err)
 		os.Exit(1)
 	}
+}
 
-	if err := ensureTracker(sqlDB); err != nil {
-		slog.Error("创建迁移跟踪表失败", "error", err)
-		os.Exit(1)
-	}
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: migrate [up|down|status]")
+	os.Exit(2)
+}
 
-	applied, err := loadApplied(sqlDB)
+func run(ctx context.Context, cfg config.DatabaseConfig, command string) error {
+	pool, err := database.Open(ctx, cfg)
 	if err != nil {
-		slog.Error("查询已应用迁移失败", "error", err)
-		os.Exit(1)
+		return err
 	}
-
-	files, err := collectFiles(*migrationsDir, *direction)
+	defer pool.Close()
+	m, err := database.NewMigrator(pool, migrations.FS)
 	if err != nil {
-		slog.Error("查找迁移文件失败", "error", err)
-		os.Exit(1)
+		return err
 	}
+	defer m.Close()
 
-	plan := buildPlan(files, *direction, *step, onlySet, excludeSet, applied)
-	if len(plan) == 0 {
-		fmt.Println("没有待执行的迁移")
-		return
-	}
-
-	printPlan(plan, *direction, redactURL(cfg.Database.URL))
-
-	if !*autoYes && !confirm() {
-		fmt.Println("已取消")
-		return
-	}
-
-	ran := 0
-	for _, p := range plan {
-		if err := runOne(sqlDB, p, *direction); err != nil {
-			slog.Error("执行迁移失败", "file", p.base, "error", err)
-			os.Exit(1)
+	switch command {
+	case "up":
+		results, err := m.Up(ctx)
+		for _, r := range results {
+			slog.Info("applied", "migration", r.Source.Path, "took", r.Duration.String())
 		}
-		ran++
-		slog.Info("迁移完成", "file", p.base)
-	}
-
-	fmt.Printf("✅ 成功执行 %d 个迁移\n", ran)
-}
-
-type migration struct {
-	path string
-	base string
-	name string
-}
-
-func parseSet(csv string) map[string]bool {
-	out := map[string]bool{}
-	for p := range strings.SplitSeq(csv, ",") {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			out[p] = true
+		if err == nil && len(results) == 0 {
+			slog.Info("nothing to apply")
 		}
-	}
-	return out
-}
-
-func ensureTracker(db *sql.DB) error {
-	_, err := db.Exec(`
-		CREATE TABLE IF NOT EXISTS _migrations (
-			id SERIAL PRIMARY KEY,
-			name VARCHAR(255) NOT NULL UNIQUE,
-			applied_at TIMESTAMP NOT NULL DEFAULT NOW()
-		)
-	`)
-	return err
-}
-
-func loadApplied(db *sql.DB) (map[string]bool, error) {
-	rows, err := db.Query("SELECT name FROM _migrations ORDER BY id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := map[string]bool{}
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
+		return err
+	case "down":
+		result, err := m.Down(ctx)
+		if errors.Is(err, goose.ErrNoNextVersion) {
+			slog.Info("nothing to roll back")
+			return nil
 		}
-		out[n] = true
-	}
-	return out, rows.Err()
-}
-
-func collectFiles(dir, direction string) ([]string, error) {
-	suffix := "." + direction + ".sql"
-	files, err := filepath.Glob(filepath.Join(dir, "*"+suffix))
-	if err != nil {
-		return nil, err
-	}
-	sort.Strings(files)
-	if direction == "down" {
-		for i, j := 0, len(files)-1; i < j; i, j = i+1, j-1 {
-			files[i], files[j] = files[j], files[i]
+		if err == nil {
+			slog.Info("rolled back", "migration", result.Source.Path, "took", result.Duration.String())
 		}
-	}
-	return files, nil
-}
-
-func buildPlan(files []string, direction string, step int, only, exclude, applied map[string]bool) []migration {
-	suffix := "." + direction + ".sql"
-	var plan []migration
-	for _, f := range files {
-		base := filepath.Base(f)
-		name := strings.TrimSuffix(base, suffix)
-		prefix := strings.SplitN(name, "_", 2)[0]
-
-		if len(only) > 0 {
-			if !only[prefix] {
-				continue
+		return err
+	default:
+		statuses, err := m.Status(ctx)
+		for _, s := range statuses {
+			applied := "pending"
+			if s.State == goose.StateApplied {
+				applied = s.AppliedAt.UTC().Format(time.RFC3339)
 			}
-		} else if exclude[prefix] {
-			slog.Info("跳过迁移（excluded）", "file", base)
-			continue
+			fmt.Printf("%-55s %s\n", s.Source.Path, applied)
 		}
-
-		if direction == "up" && applied[name] {
-			continue
-		}
-		if direction == "down" && !applied[name] {
-			continue
-		}
-
-		plan = append(plan, migration{path: f, base: base, name: name})
-		if step > 0 && len(plan) >= step {
-			break
-		}
+		return err
 	}
-	return plan
-}
-
-func runOne(db *sql.DB, m migration, direction string) error {
-	content, err := os.ReadFile(m.path)
-	if err != nil {
-		return fmt.Errorf("读取文件：%w", err)
-	}
-	if _, err := db.Exec(string(content)); err != nil {
-		return fmt.Errorf("执行 SQL：%w", err)
-	}
-	if direction == "up" {
-		_, err = db.Exec("INSERT INTO _migrations (name) VALUES ($1)", m.name)
-	} else {
-		_, err = db.Exec("DELETE FROM _migrations WHERE name = $1", m.name)
-	}
-	if err != nil {
-		return fmt.Errorf("更新跟踪表：%w", err)
-	}
-	return nil
-}
-
-func printPlan(plan []migration, direction, dbURL string) {
-	fmt.Println("──────────────────────────────────────────")
-	fmt.Printf("方向     : %s\n", direction)
-	fmt.Printf("数据库   : %s\n", dbURL)
-	fmt.Printf("待执行   : %d 个迁移\n", len(plan))
-	fmt.Println("──────────────────────────────────────────")
-	for i, p := range plan {
-		fmt.Printf("  %d. %s\n", i+1, p.base)
-	}
-	fmt.Println("──────────────────────────────────────────")
-}
-
-func confirm() bool {
-	fmt.Print("确认执行？(y/N) ")
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		return false
-	}
-	answer := strings.TrimSpace(strings.ToLower(scanner.Text()))
-	return answer == "y" || answer == "yes"
-}
-
-func redactURL(u string) string {
-	at := strings.Index(u, "@")
-	if at < 0 {
-		return u
-	}
-	colon := strings.LastIndex(u[:at], ":")
-	scheme := strings.Index(u, "://")
-	if colon < 0 || scheme < 0 || colon <= scheme+2 {
-		return u
-	}
-	return u[:colon+1] + "***" + u[at:]
 }

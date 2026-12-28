@@ -68,7 +68,7 @@ const (
 	downloadTimeout = 5 * time.Second
 	// A rename rewrites the stored object in place, up to 5 GiB of it.
 	renameTimeout = 5 * time.Minute
-	StatusReady     = 1
+	StatusReady   = 1
 )
 
 type Client struct {
