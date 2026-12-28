@@ -8,16 +8,16 @@ import (
 	"strings"
 	"sync"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/galgame/enricher"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/upstream"
 	"kun-galgame-patch-api/pkg/userclient"
 	"kun-galgame-patch-api/pkg/utils"
-
-	"gorm.io/gorm"
 )
 
 // One keyword across the three things moyu holds: the games catalog answers
@@ -210,7 +210,7 @@ func (h *CommonHandler) searchGalgameLane(
 			ids = append(ids, res.Items[i].ID)
 		}
 	}
-	return overlayCatalogHits(res.Items, h.localPatchMap(ids), ""), res.Total, nil
+	return overlayCatalogHits(res.Items, h.localPatchMap(ctx, ids), ""), res.Total, nil
 }
 
 func companyIDs(id int) []int {
@@ -253,49 +253,32 @@ func (h *CommonHandler) searchResourceLane(
 		gids = matched
 	}
 
-	// LEFT JOIN, not INNER: a resource whose patch row went missing is still a
-	// row every other list shows, and ScopeListablePatches already reads a
-	// NULL content_limit as "not mirrored yet, let it through".
-	base := h.db.WithContext(ctx).Model(&patchModel.PatchResource{}).
-		Joins("LEFT JOIN patch ON patch.id = patch_resource.galgame_id").
-		Where("patch_resource.status = 0")
+	var w database.Where
+	w.And(`patch_resource.status = 0`)
 	for _, kw := range keywords {
 		like := "%" + kw + "%"
 		if modelOnly {
-			base = base.Where("patch_resource.model_name ILIKE ?", like)
+			w.And(`patch_resource.model_name ILIKE ?`, like)
 			continue
 		}
-		if len(gids) > 0 {
-			base = base.Where(`(patch_resource.name ILIKE ? OR patch_resource.note ILIKE ?
-				OR patch_resource.model_name ILIKE ? OR patch_resource.localization_group_name ILIKE ?
-				OR patch_resource.galgame_id IN ?)`, like, like, like, like, gids)
-			continue
-		}
-		base = base.Where(`(patch_resource.name ILIKE ? OR patch_resource.note ILIKE ?
-			OR patch_resource.model_name ILIKE ? OR patch_resource.localization_group_name ILIKE ?)`,
-			like, like, like, like)
+		w.And(`patch_resource.name ILIKE ? OR patch_resource.note ILIKE ? OR patch_resource.model_name ILIKE ?
+			OR patch_resource.localization_group_name ILIKE ? OR patch_resource.galgame_id = ANY(?::int[])`,
+			like, like, like, like, gids)
 	}
-	base = utils.ScopeListablePatches(base, cl)
-	base = utils.ScopeExcludedIDs(base, "patch_resource.galgame_id", excluded)
+	patchRepo.WhereListable(&w, cl)
+	patchRepo.WhereNotIn(&w, "patch_resource.galgame_id", excluded)
 
-	var total int64
-	base.Session(&gorm.Session{}).Count(&total)
-
-	selection := "patch_resource.*"
-	order := "patch_resource.download DESC, patch_resource.id DESC"
-	var args []any
+	total, err := h.patches.CountResources(ctx, w)
+	if err != nil {
+		return nil, 0, errors.ErrInternal("")
+	}
+	order := patchRepo.Order(`patch_resource.download DESC, patch_resource.id DESC`)
 	if len(gids) > 0 {
-		selection += ", (CASE WHEN patch_resource.galgame_id IN ? THEN 1 ELSE 0 END) AS relevance"
-		args = append(args, gids)
-		order = "relevance DESC, " + order
+		// Resources of the games the keyword names come first.
+		order = patchRepo.Order(w.Bind(`(patch_resource.galgame_id = ANY(?::int[])) DESC, `, gids)) + order
 	}
-
-	var resources []patchModel.PatchResource
-	if err := base.Session(&gorm.Session{}).
-		Select(selection, args...).
-		Order(order).
-		Offset((page - 1) * limit).Limit(limit).
-		Find(&resources).Error; err != nil {
+	resources, err := h.patches.QueryResources(ctx, w, order, (page-1)*limit, limit)
+	if err != nil {
 		return nil, 0, errors.ErrInternal("")
 	}
 
@@ -363,23 +346,12 @@ func (h *CommonHandler) attachSearchUserCounts(ctx context.Context, items []sear
 		ids = append(ids, item.ID)
 	}
 
-	type row struct {
-		ID            int `gorm:"column:id"`
-		Moemoepoint   int `gorm:"column:moemoepoint"`
-		PatchCount    int `gorm:"column:patch_count"`
-		ResourceCount int `gorm:"column:resource_count"`
-	}
-	var rows []row
-	if err := h.db.WithContext(ctx).Table(`"user" u`).
-		Select(`u.id, u.moemoepoint,
-			COALESCE((SELECT COUNT(*) FROM patch p WHERE p.user_id = u.id AND `+utils.LiveWorkPage("p")+`), 0) AS patch_count,
-			COALESCE((SELECT COUNT(*) FROM patch_resource pr WHERE pr.user_id = u.id AND `+utils.LiveWorkResource("pr")+`), 0) AS resource_count`).
-		Where("u.id IN ?", ids).Find(&rows).Error; err != nil {
+	rows, err := rankUsers(ctx, h.db, `u.id`, ids, len(ids))
+	if err != nil {
 		slog.Warn("用户搜索的贡献统计失败", "error", err)
 		return
 	}
-
-	byID := make(map[int]row, len(rows))
+	byID := make(map[int]userRank, len(rows))
 	for _, r := range rows {
 		byID[r.ID] = r
 	}
@@ -393,8 +365,8 @@ func (h *CommonHandler) attachSearchUserCounts(ctx context.Context, items []sear
 			continue
 		}
 		items[i].Moemoepoint = r.Moemoepoint
-		items[i].PatchCount = r.PatchCount
-		items[i].ResourceCount = r.ResourceCount
+		items[i].PatchCount = int(r.PatchCount)
+		items[i].ResourceCount = int(r.ResourceCount)
 		items[i].CommentCount = int(commentCounts[items[i].ID])
 	}
 }

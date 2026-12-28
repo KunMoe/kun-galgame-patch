@@ -1,20 +1,22 @@
 package common
 
 import (
-	"fmt"
+	"context"
+	"log/slog"
 	"slices"
 	"strings"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/galgame/enricher"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/gorm"
 )
 
 // /galgame is the patch resource list and /galgame?library=true is the catalog
@@ -61,21 +63,6 @@ func allowedValues(raw string, allowed []string) []string {
 	return out
 }
 
-// Ticking two languages is an OR: a reader who wants 简体中文 or 繁體中文 wants
-// either, not a game whose patches cover both.
-func scopeJSONArrayAny(db *gorm.DB, column string, values []string) *gorm.DB {
-	if len(values) == 0 {
-		return db
-	}
-	clauses := make([]string, 0, len(values))
-	args := make([]any, 0, len(values))
-	for _, value := range values {
-		clauses = append(clauses, column+" @> ?")
-		args = append(args, fmt.Sprintf(`["%s"]`, value))
-	}
-	return db.Where(strings.Join(clauses, " OR "), args...)
-}
-
 func (h *CommonHandler) GetGalgameList(c fiber.Ctx) error {
 	var req galgameListRequest
 	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
@@ -112,37 +99,26 @@ func (h *CommonHandler) GetGalgameList(c fiber.Ctx) error {
 		req.SortField = "resource_update_time"
 	}
 
-	base := h.db.Model(&patchModel.Patch{})
+	var w database.Where
 	if req.Indexed {
-		base = base.Where("published")
+		w.And(`patch.published`)
 	}
 	if req.SelectedType != "all" {
-		base = base.Where("type @> ?", fmt.Sprintf(`["%s"]`, req.SelectedType))
+		patchRepo.WhereAnyOf(&w, "patch.type", []string{req.SelectedType})
 	}
-	base = scopeJSONArrayAny(base, "language", allowedValues(req.Language, patchLanguages))
-	base = scopeJSONArrayAny(base, "platform", allowedValues(req.Platform, patchPlatforms))
-	if lower != nil {
-		base = base.Where("release_date >= ?", *lower)
-	}
-	if upper != nil {
-		base = base.Where("release_date <= ?", *upper)
-	}
-	if len(months) > 0 {
-		base = base.Where("EXTRACT(MONTH FROM release_date)::int IN ?", months)
-	}
+	patchRepo.WhereAnyOf(&w, "patch.language", allowedValues(req.Language, patchLanguages))
+	patchRepo.WhereAnyOf(&w, "patch.platform", allowedValues(req.Platform, patchPlatforms))
+	patchRepo.WhereReleased(&w, lower, upper, months)
 	if !req.Indexed && !utils.IncludeEmptyGalgames(c) {
-		base = base.Where("resource_count > 0")
+		w.And(`patch.resource_count > 0`)
 	}
-	base = utils.ScopeListablePatches(base, cl)
-	base = utils.ScopeExcludedIDs(base, "patch.id", excluded)
+	patchRepo.WhereListable(&w, cl)
+	patchRepo.WhereNotIn(&w, "patch.id", excluded)
 
-	var total int64
-	base.Session(&gorm.Session{}).Count(&total)
-
-	var patches []patchModel.Patch
-	if err := base.Session(&gorm.Session{}).Order(fmt.Sprintf("%s %s, id DESC", req.SortField, req.SortOrder)).
-		Offset((req.Page - 1) * req.Limit).Limit(req.Limit).
-		Find(&patches).Error; err != nil {
+	// Both halves come from the request's closed vocabularies.
+	order := patchRepo.Order("patch." + req.SortField + " " + req.SortOrder + ", patch.id DESC")
+	patches, total, err := h.patches.PagePatches(c.Context(), w, order, (req.Page-1)*req.Limit, req.Limit)
+	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
 
@@ -194,7 +170,7 @@ func (h *CommonHandler) catalogLibrary(c fiber.Ctx, req galgameListRequest, cl s
 			ids = append(ids, res.Items[i].ID)
 		}
 	}
-	local := h.localPatchMap(ids)
+	local := h.localPatchMap(c.Context(), ids)
 	cards := overlayCatalogHits(res.Items, local, cl)
 	return response.OK(c, map[string]any{
 		"galgames": cards,
@@ -202,19 +178,13 @@ func (h *CommonHandler) catalogLibrary(c fiber.Ctx, req galgameListRequest, cl s
 	})
 }
 
-func (h *CommonHandler) localPatchMap(ids []int) map[int]patchModel.Patch {
-	out := make(map[int]patchModel.Patch, len(ids))
-	if len(ids) == 0 {
-		return out
+// localPatchMap is best effort: without it the cards lose this site's counters.
+func (h *CommonHandler) localPatchMap(ctx context.Context, ids []int) map[int]patchModel.Patch {
+	rows, err := h.patches.PatchMap(ctx, ids)
+	if err != nil {
+		slog.WarnContext(ctx, "local page rows failed", "error", err)
 	}
-	var rows []patchModel.Patch
-	if err := h.db.Where("id IN ?", ids).Find(&rows).Error; err != nil {
-		return out
-	}
-	for i := range rows {
-		out[rows[i].ID] = rows[i]
-	}
-	return out
+	return rows
 }
 
 func overlayCatalogHits(hits []galgameClient.GalgameHit, local map[int]patchModel.Patch, _ string) []enricher.GalgameCard {

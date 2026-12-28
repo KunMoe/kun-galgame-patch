@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"kun-galgame-patch-api/internal/infrastructure/storelink"
 	"kun-galgame-patch-api/internal/middleware"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/galgame/enricher"
@@ -15,6 +14,7 @@ import (
 	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/internal/platform/patch/service"
+	"kun-galgame-patch-api/internal/platform/storelink"
 	"kun-galgame-patch-api/internal/platform/usercache"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
@@ -25,7 +25,7 @@ import (
 	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 var vndbIDRegex = regexp.MustCompile(`^v\d+$`)
@@ -63,7 +63,7 @@ func catalogErr(c fiber.Ctx, err error, readerMsg string) error {
 			"这个游戏还没有收录进鲲 Galgame 论坛数据，暂时无法收藏或加入收藏夹"))
 	case stderrors.Is(err, service.ErrFolderNotYours):
 		return response.Error(c, errors.ErrNotFound("收藏夹不存在或已被删除，请刷新后重试"))
-	case stderrors.Is(err, gorm.ErrRecordNotFound):
+	case stderrors.Is(err, pgx.ErrNoRows):
 		return response.Error(c, errors.ErrNotFound("patch not found"))
 	case stderrors.Is(err, catalogv2.ErrNoAccessToken):
 		return response.Error(c, errors.ErrUnauthorized())
@@ -111,7 +111,7 @@ func (h *PatchHandler) gatePatchByContentLimit(c fiber.Ctx, patchID int) bool {
 }
 
 func (h *PatchHandler) ensureCanPublishGalgame(c fiber.Ctx) *errors.AppError {
-	if h.service.IsCreatorOnlyEnabled() && !middleware.Can(c, perm.GalgamePublishRestricted) {
+	if h.service.IsCreatorOnlyEnabled(c.Context()) && !middleware.Can(c, perm.GalgamePublishRestricted) {
 		return errors.New(40300, "本站当前仅允许创作者 / 版主 / 管理员发布 Galgame", fiber.StatusForbidden)
 	}
 	return nil
@@ -170,7 +170,7 @@ func (h *PatchHandler) GetPatch(c fiber.Ctx) error {
 	cl := utils.ContentLimitForListBrowse(c)
 	patch, err := h.service.GetPatch(c.Context(), id)
 	if err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			if card := enricher.GalgameOnlyCard(c.Context(), h.galgame, h.users, id, cl); card != nil {
 				return response.OK(c, h.withPurchaseLinks(headerCard{GalgameCard: *card}))
 			}
@@ -197,9 +197,9 @@ func (h *PatchHandler) GetPatchDetail(c fiber.Ctx) error {
 
 	cl := utils.ContentLimitForListBrowse(c)
 	gallerySexual := utils.GallerySexualOptIn(c)
-	patch, err := h.service.GetPatchDetail(c.Context(), id)
+	patch, err := h.service.GetPatch(c.Context(), id)
 	if err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			if detail := enricher.GalgameOnlyDetail(c.Context(), h.galgame, h.users, id, cl, gallerySexual); detail != nil {
 				return response.OK(c, detail)
 			}
@@ -244,7 +244,7 @@ func (h *PatchHandler) DeletePatch(c fiber.Ctx) error {
 	}
 
 	user := middleware.MustGetUser(c)
-	if err := h.service.DeletePatch(id, user.ID, middleware.Can(c, perm.PatchDeleteAny)); err != nil {
+	if err := h.service.DeletePatch(c.Context(), id, user.ID, middleware.Can(c, perm.PatchDeleteAny)); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
@@ -256,7 +256,7 @@ func (h *PatchHandler) IncrementView(c fiber.Ctx) error {
 	if err != nil {
 		return response.Error(c, err.(*errors.AppError))
 	}
-	h.service.IncrementView(id)
+	h.service.IncrementView(c.Context(), id)
 	return response.OKMessage(c, "OK")
 }
 
@@ -372,7 +372,7 @@ func (h *PatchHandler) DeleteResource(c fiber.Ctx) error {
 	}
 
 	user := middleware.MustGetUser(c)
-	if err := h.service.DeleteResource(resourceID, user.ID, middleware.Can(c, perm.ResourceDeleteAny), parseDeleteReason(c)); err != nil {
+	if err := h.service.DeleteResource(c.Context(), resourceID, user.ID, middleware.Can(c, perm.ResourceDeleteAny), parseDeleteReason(c)); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
@@ -390,7 +390,7 @@ func (h *PatchHandler) ReorderResources(c fiber.Ctx) error {
 	if err := utils.ParseAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	err = h.service.ReorderResources(middleware.GetUserID(c), patchID, req.ResourceIDs)
+	err = h.service.ReorderResources(c.Context(), middleware.GetUserID(c), patchID, req.ResourceIDs)
 	if stderrors.Is(err, repository.ErrForeignResource) {
 		return response.Error(c, errors.ErrBadRequest("包含不属于该游戏或已删除的资源"))
 	}
@@ -408,7 +408,7 @@ func (h *PatchHandler) ToggleResourceDisable(c fiber.Ctx) error {
 	}
 
 	user := middleware.MustGetUser(c)
-	status, err := h.service.ToggleResourceDisable(resourceID, user.ID, middleware.Can(c, perm.ResourceDisableAny))
+	status, err := h.service.ToggleResourceDisable(c.Context(), resourceID, user.ID, middleware.Can(c, perm.ResourceDisableAny))
 	if err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
@@ -421,7 +421,7 @@ func (h *PatchHandler) GetResourceDownloadInfo(c fiber.Ctx) error {
 	if err != nil {
 		return response.Error(c, err.(*errors.AppError))
 	}
-	r, gErr := h.service.GetResourceDownloadInfo(resourceID)
+	r, gErr := h.service.GetResourceDownloadInfo(c.Context(), resourceID)
 	if gErr != nil {
 		return response.Error(c, errors.ErrNotFound("resource not found"))
 	}
@@ -452,7 +452,7 @@ func (h *PatchHandler) IncrementResourceDownload(c fiber.Ctx) error {
 		return response.Error(c, err.(*errors.AppError))
 	}
 
-	if err := h.service.IncrementResourceDownload(resourceID); err != nil {
+	if err := h.service.IncrementResourceDownload(c.Context(), resourceID); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
@@ -466,7 +466,7 @@ func (h *PatchHandler) ToggleResourceLike(c fiber.Ctx) error {
 	}
 
 	user := middleware.MustGetUser(c)
-	liked, err := h.service.ToggleResourceLike(resourceID, user.ID)
+	liked, err := h.service.ToggleResourceLike(c.Context(), resourceID, user.ID)
 	if stderrors.Is(err, service.ErrResourceNotFound) {
 		return response.Error(c, errors.ErrNotFound("资源不存在"))
 	}
@@ -485,7 +485,7 @@ func (h *PatchHandler) ToggleResourceFavorite(c fiber.Ctx) error {
 	}
 
 	user := middleware.MustGetUser(c)
-	favorited, err := h.service.ToggleResourceFavorite(resourceID, user.ID)
+	favorited, err := h.service.ToggleResourceFavorite(c.Context(), resourceID, user.ID)
 	if err != nil {
 		slog.Error("ToggleResourceFavorite failed", "resourceID", resourceID, "error", err)
 		return response.Error(c, errors.ErrInternal("收藏失败，请稍后重试"))
@@ -540,7 +540,7 @@ func (h *PatchHandler) GetContributors(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrNotFound("patch not found"))
 	}
 
-	ids, err := h.service.GetContributorIDs(id)
+	ids, err := h.service.GetContributorIDs(c.Context(), id)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -558,7 +558,7 @@ func (h *PatchHandler) GetContributors(c fiber.Ctx) error {
 func (h *PatchHandler) GetRandomPatch(c fiber.Ctx) error {
 	id, err := h.service.GetRandomPatchID(c.Context(), utils.ContentLimitForListBrowse(c), utils.IncludeEmptyGalgames(c))
 	if err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return response.Error(c, errors.ErrNotFound("no patch available"))
 		}
 		return response.Error(c, errors.ErrInternal(""))
@@ -575,12 +575,12 @@ func (h *PatchHandler) GetResourceRevisions(c fiber.Ctx) error {
 	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	if public, pErr := h.service.ResourceIsPublic(resourceID); pErr != nil {
+	if public, pErr := h.service.ResourceIsPublic(c.Context(), resourceID); pErr != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	} else if !public {
 		return response.Error(c, errors.ErrNotFound("resource not found"))
 	}
-	items, total, gErr := h.service.GetResourceRevisions(resourceID, req.Page, req.Limit)
+	items, total, gErr := h.service.GetResourceRevisions(c.Context(), resourceID, req.Page, req.Limit)
 	if gErr != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}

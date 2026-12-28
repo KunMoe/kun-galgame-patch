@@ -18,13 +18,13 @@ func TestNilInboxIsSafe(t *testing.T) {
 	if n != 0 || err != nil {
 		t.Errorf("Sync = %d, %v", n, err)
 	}
-	in.MarkThreadRead(1, 7, 12)
+	in.MarkThreadRead(t.Context(), 1, 7, 12)
 	in.ForwardRead(context.Background(), 1, []int64{11})
 }
 
 type failingOwner struct{}
 
-func (failingOwner) ResourcePatchIDs([]int) (map[int]int, error) {
+func (failingOwner) ResourcePatchIDs(context.Context, []int) (map[int]int, error) {
 	return nil, errors.New("connection refused")
 }
 

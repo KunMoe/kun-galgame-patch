@@ -20,16 +20,16 @@ func New(repo *repository.MessageRepository, forwarder ReadForwarder) *MessageSe
 	return &MessageService{repo: repo, forwarder: forwarder}
 }
 
-func (s *MessageService) GetMessages(recipientID int, msgType string, page, limit int) ([]model.UserMessage, int64, error) {
-	return s.repo.GetMessages(recipientID, msgType, (page-1)*limit, limit)
+func (s *MessageService) GetMessages(ctx context.Context, recipientID int, msgType string, page, limit int) ([]model.UserMessage, int64, error) {
+	return s.repo.GetMessages(ctx, recipientID, msgType, (page-1)*limit, limit)
 }
 
-func (s *MessageService) GetUnreadTypes(recipientID int) ([]string, error) {
-	return s.repo.GetUnreadTypes(recipientID)
+func (s *MessageService) GetUnreadTypes(ctx context.Context, recipientID int) ([]string, error) {
+	return s.repo.GetUnreadTypes(ctx, recipientID)
 }
 
 func (s *MessageService) MarkAsRead(ctx context.Context, recipientID int, msgType string) error {
-	ids, err := s.repo.MarkAsRead(recipientID, msgType)
+	ids, err := s.repo.MarkAsRead(ctx, recipientID, msgType)
 	if err != nil {
 		return err
 	}

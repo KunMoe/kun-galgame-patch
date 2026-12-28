@@ -102,7 +102,7 @@ func (h *PatchHandler) ClaimGalgame(c fiber.Ctx) error {
 	// The claim is live in catalog by now, and a retry of this request answers
 	// 409 there, so a failed local row is logged rather than handed back as a
 	// 500 the reader cannot recover from. The page id is the work id either way.
-	patchID, regErr := h.service.RegisterClaimedGalgame(userID, gid, vndbID)
+	patchID, regErr := h.service.RegisterClaimedGalgame(c.Context(), userID, gid, vndbID)
 	if regErr != nil {
 		slog.Warn("claim: catalog claim is live but the local patch row failed",
 			"gid", gid, "user_id", userID, "error", regErr)

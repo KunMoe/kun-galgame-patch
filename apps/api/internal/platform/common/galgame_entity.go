@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"log/slog"
 	"strconv"
 
@@ -61,7 +62,7 @@ func (h *CommonHandler) GetGalgameCharacter(c fiber.Ctx) error {
 		slog.Warn("角色登场作品加载失败", "error", werr, "character", id)
 		return response.OK(c, characterDetailResponse{GalgameCharacterDetail: detail, Works: []entityWorkCard{}})
 	}
-	works, next := h.entityWorkCards(page)
+	works, next := h.entityWorkCards(c.Context(), page)
 	return response.OK(c, characterDetailResponse{
 		GalgameCharacterDetail: detail, Works: works, NextCursor: next,
 	})
@@ -82,7 +83,7 @@ func (h *CommonHandler) GetGalgameCharacterWorks(c fiber.Ctx) error {
 	if cerr != nil {
 		return catalogEntityError(c, cerr, "角色")
 	}
-	works, next := h.entityWorkCards(page)
+	works, next := h.entityWorkCards(c.Context(), page)
 	return response.OK(c, entityWorksResponse{Works: works, NextCursor: next})
 }
 
@@ -105,7 +106,7 @@ func (h *CommonHandler) GetGalgameStaff(c fiber.Ctx) error {
 		slog.Warn("制作人员参与作品加载失败", "error", werr, "name", id)
 		return response.OK(c, staffDetailResponse{GalgameStaffDetail: detail, Works: []entityWorkCard{}})
 	}
-	works, next := h.entityWorkCards(page)
+	works, next := h.entityWorkCards(c.Context(), page)
 	return response.OK(c, staffDetailResponse{
 		GalgameStaffDetail: detail, Works: works, NextCursor: next,
 	})
@@ -126,7 +127,7 @@ func (h *CommonHandler) GetGalgameStaffWorks(c fiber.Ctx) error {
 	if cerr != nil {
 		return catalogEntityError(c, cerr, "制作人员")
 	}
-	works, next := h.entityWorkCards(page)
+	works, next := h.entityWorkCards(c.Context(), page)
 	return response.OK(c, entityWorksResponse{Works: works, NextCursor: next})
 }
 
@@ -134,24 +135,17 @@ func entityWorksLimit(c fiber.Ctx) int {
 	return fiber.Query(c, "limit", 0)
 }
 
-func (h *CommonHandler) entityWorkCards(page *galgameClient.GalgameEntityWorkPage) ([]entityWorkCard, string) {
+func (h *CommonHandler) entityWorkCards(ctx context.Context, page *galgameClient.GalgameEntityWorkPage) ([]entityWorkCard, string) {
 	out := make([]entityWorkCard, 0, len(page.Items))
 	ids := make([]int, 0, len(page.Items))
 	for i := range page.Items {
 		ids = append(ids, page.Items[i].Galgame.ID)
 	}
-	var rows []patchModel.Patch
-	if len(ids) > 0 {
-		h.db.Where("id IN ?", ids).Find(&rows)
-	}
-	local := make(map[int]*patchModel.Patch, len(rows))
-	for i := range rows {
-		local[rows[i].ID] = &rows[i]
-	}
+	local := h.localPatchMap(ctx, ids)
 	for i := range page.Items {
 		w := &page.Items[i]
 		out = append(out, entityWorkCard{
-			GalgameCard: enricher.CardFromBriefAndPatch(&w.Galgame, local[w.Galgame.ID]),
+			GalgameCard: enricher.CardFromBriefAndPatch(&w.Galgame, rowOrNil(local, w.Galgame.ID)),
 			RosterRole:  w.RosterRole,
 			Spoiler:     w.Spoiler,
 			Voices:      w.Voices,
@@ -174,4 +168,11 @@ func catalogEntityError(c fiber.Ctx, err error, subject string) error {
 		return response.Error(c, errors.ErrNotFound(subject+"已被合并"))
 	}
 	return response.Upstream(c, err, subject+"不存在")
+}
+
+func rowOrNil(rows map[int]patchModel.Patch, id int) *patchModel.Patch {
+	if p, ok := rows[id]; ok {
+		return &p
+	}
+	return nil
 }

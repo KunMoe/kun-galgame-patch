@@ -29,7 +29,7 @@ type LibraryWorks interface {
 }
 
 type patchRows interface {
-	PatchRows(ids []int) (map[int]patchModel.Patch, error)
+	PatchMap(ctx context.Context, ids []int) (map[int]patchModel.Patch, error)
 }
 
 // Library is a profile's 游戏库. NextMoe offers no mirror channel for play
@@ -141,7 +141,7 @@ func (l *Library) items(ctx context.Context, records []catalogv2.ListedWorkRecor
 	if err != nil {
 		return nil, err
 	}
-	local, err := l.patches.PatchRows(ids)
+	local, err := l.patches.PatchMap(ctx, ids)
 	if err != nil {
 		return nil, err
 	}

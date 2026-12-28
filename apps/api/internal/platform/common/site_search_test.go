@@ -3,6 +3,7 @@ package common
 import (
 	"encoding/json"
 	"io"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,7 +24,7 @@ import (
 // touches GORM or the catalog client, so a regression shows up as a panic
 // rather than a 500 nobody reads.
 func newSearchTestApp() *fiber.App {
-	h := NewHandler(nil, nil, nil, nil, nil, nil)
+	h := NewHandler(nil, nil, nil, nil, nil, nil, nil)
 	app := fiber.New()
 	app.Get("/search", h.SiteSearch)
 	app.Get("/search/overview", h.SiteSearchOverview)
@@ -53,7 +54,7 @@ func assertSearchBadRequest(t *testing.T, app *fiber.App, url, want string) {
 
 // `required` only rejects the empty string, so a query of nothing but spaces
 // reaches the lanes as a keyword list of length zero — and the resource lane
-// would then ILIKE nothing while holding a nil *gorm.DB.
+// would then ILIKE nothing while holding a nil *pgxpool.Pool.
 func TestSiteSearchRejectsWhitespaceOnlyKeywords(t *testing.T) {
 	app := newSearchTestApp()
 	for _, url := range []string{
@@ -100,7 +101,7 @@ func TestSiteSearchRejectsUnknownLaneFilters(t *testing.T) {
 // The box allows 107 runes and OAuth's /users/search refuses past 50, so a long
 // keyword was a 500 on the 用户 tab.
 func TestSiteSearchUserLaneTakesAKeywordLongerThanOAuthAllows(t *testing.T) {
-	h := NewHandler(nil, nil, nil, userclient.NewMock(t, nil), nil, nil)
+	h := NewHandler(nil, nil, nil, nil, userclient.NewMock(t, nil), nil, nil)
 	app := fiber.New()
 	app.Get("/search", h.SiteSearch)
 
@@ -176,7 +177,7 @@ func (f *paletteCatalog) server(t *testing.T) *httptest.Server {
 func paletteSearch(t *testing.T, cat *paletteCatalog) searchLanes {
 	t.Helper()
 	db, _ := recordingDB(t)
-	h := NewHandler(db, galgameClient.NewWithKey(cat.server(t).URL, "nm_test_key"), nil, nil, nil, noComments{})
+	h := NewHandler(db, patchRepo.New(db), galgameClient.NewWithKey(cat.server(t).URL, "nm_test_key"), nil, nil, nil, noComments{})
 	app := fiber.New()
 	app.Get("/search/quick", h.SiteSearchQuick)
 

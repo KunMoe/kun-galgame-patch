@@ -17,8 +17,8 @@ import (
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/upstream"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
-	"gorm.io/gorm"
 )
 
 const ecosystemTTL = 10 * time.Minute
@@ -232,24 +232,37 @@ func (s *AuthService) GetUserInfo(ctx context.Context, accessToken string) (*OAu
 	return &info, nil
 }
 
-func (s *AuthService) FindOrCreateUserByID(id int) (*authModel.User, error) {
-	user, err := s.repo.FindUserByID(id)
+func (s *AuthService) FindOrCreateUserByID(ctx context.Context, id int) (*authModel.User, error) {
+	user, err := s.repo.FindUserByID(ctx, id)
 	if err == nil {
 		return user, nil
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 
 	newUser := &authModel.User{ID: id}
-	if err := s.repo.CreateUser(newUser); err != nil {
+	if err := s.repo.CreateUser(ctx, newUser); err != nil {
 		return nil, fmt.Errorf("failed to create local user row: %w", err)
 	}
-	if persisted, ferr := s.repo.FindUserByID(id); ferr == nil {
+	if persisted, ferr := s.repo.FindUserByID(ctx, id); ferr == nil {
 		return persisted, nil
 	}
 	slog.Info("Provisioned local user row", "userID", id)
 	return newUser, nil
+}
+
+// LocalUser answers pgx.ErrNoRows for an account without a row here.
+func (s *AuthService) LocalUser(ctx context.Context, id int) (*authModel.User, error) {
+	return s.repo.FindUserByID(ctx, id)
+}
+
+func (s *AuthService) RecordLogin(id int, ip string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := s.repo.RecordLogin(ctx, id, ip, time.Now()); err != nil {
+		slog.Warn("login not recorded", "user_id", id, "error", err)
+	}
 }
 
 func (s *AuthService) RevokeOAuthToken(token string) {

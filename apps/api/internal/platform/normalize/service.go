@@ -13,11 +13,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/normalize/sqlcgen"
 	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/artifactclient"
-	"kun-galgame-patch-api/pkg/utils"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -49,13 +51,14 @@ type uploadOwners interface {
 }
 
 type Service struct {
-	db     *gorm.DB
+	pool   *pgxpool.Pool
+	q      *sqlcgen.Queries
 	art    *artifactclient.Client
 	owners uploadOwners
 }
 
-func New(db *gorm.DB, art *artifactclient.Client, owners uploadOwners) *Service {
-	return &Service{db: db, art: art, owners: owners}
+func New(pool *pgxpool.Pool, art *artifactclient.Client, owners uploadOwners) *Service {
+	return &Service{pool: pool, q: sqlcgen.New(pool), art: art, owners: owners}
 }
 
 func unusable(reason string) error { return fmt.Errorf("%w: %s", ErrArtifactUnusable, reason) }
@@ -81,53 +84,42 @@ type Job struct {
 	LeaseExpiresAt     time.Time `json:"lease_expires_at"`
 }
 
-type claimedRow struct {
-	ResourceID      int
-	GalgameID       int
-	ArtifactUUID    string
-	Password        string
-	Note            string
-	LeaseUntil      time.Time
-	RepackUUID      *string
-	RepackBlake3    *string
-	RepackBytes     *int64
-	RepackFileCount *int
-}
+type claimedRow = sqlcgen.LeaseFilesRow
 
 // Claim leases up to limit pending files, promotions of a resource's repack
 // first. ids, when given, narrows the claim to those resources.
 func (s *Service) Claim(ctx context.Context, limit int, ids []int) ([]Job, error) {
 	var rows []claimedRow
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Claims take turns. A row lock on the resource did not stop forge's
-		// parallel claimers on 2026-10-15: the claim writes no resource row, so
-		// a claimer that read the queue before another committed found the
-		// lock free and leased the same file again (4,902 claims for 2,385
-		// resources). Each statement after this lock reads every earlier claim.
-		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('moyu:normalize:claim'))`).Error; err != nil {
+	err := database.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := q.LockClaims(ctx); err != nil {
 			return err
 		}
-		if err := tx.Exec(`UPDATE patch_resource_normalize
-			SET state = 'failed', code = 'abandoned', message = ?, lease_until = NULL, updated_at = now()
-			WHERE state = 'claimed' AND lease_until < now() AND attempts >= ?`,
-			fmt.Sprintf("the lease ran out %d times", maxAttempts), maxAttempts).Error; err != nil {
+		if err := q.AbandonExpired(ctx, sqlcgen.AbandonExpiredParams{
+			Message: fmt.Sprintf("the lease ran out %d times", maxAttempts), MaxAttempts: maxAttempts,
+		}); err != nil {
 			return err
 		}
-		promotions, err := lease(tx, true, limit, ids)
+		lease := func(promotions bool, n int) ([]claimedRow, error) {
+			return q.LeaseFiles(ctx, sqlcgen.LeaseFilesParams{
+				Promotions: promotions, ResourceIds: ids, PageLimit: n,
+				LeaseSeconds: leaseTTL.Seconds(),
+			})
+		}
+		promotions, err := lease(true, limit)
 		if err != nil {
 			return err
 		}
 		rows = promotions
-		var today int
-		if err := tx.Raw(`SELECT count(*) FROM patch_resource_normalize
-			WHERE claimed_at >= date_trunc('day', now(), 'UTC')`).Scan(&today).Error; err != nil {
+		today, err := q.CountClaimedToday(ctx)
+		if err != nil {
 			return err
 		}
-		fresh := min(limit-len(rows), dailyClaimCap-today)
+		fresh := min(limit-len(rows), dailyClaimCap-int(today))
 		if fresh <= 0 {
 			return nil
 		}
-		uploads, err := lease(tx, false, fresh, ids)
+		uploads, err := lease(false, fresh)
 		rows = append(rows, uploads...)
 		return err
 	})
@@ -159,58 +151,6 @@ func (s *Service) Claim(ctx context.Context, limit int, ids []int) ([]Job, error
 	return jobs, nil
 }
 
-// lease claims pending files whose resource does or does not carry a repack.
-// A promotion uploads nothing, so it leaves claimed_at empty and costs none of
-// dailyClaimCap.
-func lease(tx *gorm.DB, promotions bool, limit int, ids []int) ([]claimedRow, error) {
-	filter, args := "", []any{promotions}
-	if len(ids) > 0 {
-		filter = "AND r.id IN ?"
-		args = append(args, ids)
-	}
-	args = append(args, limit, leaseTTL.Seconds(), promotions)
-	var rows []claimedRow
-	// NOT IN keeps each job lookup a single hashed scan. As joins, the planner
-	// expected one row out of them and probed the job table with a seq scan per
-	// resource: 27.8s per claim in production on 2026-10-23, inside the claim
-	// lock, which queued every other claimer behind it.
-	err := tx.Raw(`WITH due AS (
-			SELECT r.id, r.galgame_id, r.artifact_uuid, r.password, r.note
-			FROM patch_resource r
-			WHERE r.storage = 's3' AND r.status = 0 AND r.artifact_uuid <> ''
-				AND `+utils.LiveWorkResource("r")+`
-				AND r.artifact_uuid NOT IN (SELECT source_artifact_uuid FROM patch_resource_normalize
-					WHERE state <> 'claimed' OR lease_until IS NULL OR lease_until >= now())
-				AND r.artifact_uuid NOT IN (SELECT artifact_uuid FROM patch_resource_normalize)
-				AND (r.id IN (SELECT resource_id FROM patch_resource_repack)) = ?
-				`+filter+`
-			ORDER BY r.update_time DESC, r.id DESC
-			LIMIT ?
-		), leased AS (
-			INSERT INTO patch_resource_normalize
-				(source_artifact_uuid, resource_id, state, attempts, lease_until, claimed_at)
-			SELECT artifact_uuid, id, 'claimed', 1, now() + make_interval(secs => ?),
-				CASE WHEN ? THEN NULL ELSE now() END
-			FROM due
-			ON CONFLICT (source_artifact_uuid) DO UPDATE SET
-				state = 'claimed',
-				attempts = patch_resource_normalize.attempts + 1,
-				lease_until = EXCLUDED.lease_until,
-				claimed_at = EXCLUDED.claimed_at,
-				updated_at = now()
-			WHERE patch_resource_normalize.state = 'claimed' AND patch_resource_normalize.lease_until < now()
-			RETURNING resource_id, source_artifact_uuid, lease_until
-		)
-		SELECT l.resource_id, d.galgame_id, l.source_artifact_uuid AS artifact_uuid, d.password, d.note, l.lease_until,
-			rp.artifact_uuid AS repack_uuid, rp.blake3 AS repack_blake3,
-			rp.bytes AS repack_bytes, rp.file_count AS repack_file_count
-		FROM leased l
-		JOIN due d ON d.id = l.resource_id
-		LEFT JOIN patch_resource_repack rp ON rp.resource_id = l.resource_id`,
-		args...).Scan(&rows).Error
-	return rows, err
-}
-
 // passwordCandidates offers the passwords of a resource's earlier files: 108
 // files failed wrong_password by 2026-10-23 with an empty password field, and
 // on resource 2011 the author's replacement was encrypted with the previous
@@ -220,16 +160,9 @@ func (s *Service) passwordCandidates(ctx context.Context, rows []claimedRow) (ma
 	for i, r := range rows {
 		ids[i] = r.ResourceID
 	}
-	var found []struct {
-		ResourceID     int
-		SourcePassword string
-	}
-	if len(ids) > 0 {
-		if err := s.db.WithContext(ctx).Raw(`SELECT resource_id, source_password FROM patch_resource_normalize
-			WHERE resource_id IN ? AND source_password <> ''
-			ORDER BY created_at DESC, source_artifact_uuid`, ids).Scan(&found).Error; err != nil {
-			return nil, err
-		}
+	found, err := s.q.ListSourcePasswords(ctx, ids)
+	if err != nil {
+		return nil, err
 	}
 	own := make(map[int]string, len(rows))
 	for _, r := range rows {
@@ -264,7 +197,7 @@ func (s *Service) describe(ctx context.Context, row claimedRow, candidates []str
 		PasswordCandidates: candidates,
 		Note:               row.Note,
 		Bytes:              meta.FileSize,
-		LeaseExpiresAt:     row.LeaseUntil,
+		LeaseExpiresAt:     *row.LeaseUntil,
 	}
 	if job.PasswordCandidates == nil {
 		job.PasswordCandidates = []string{}
@@ -289,9 +222,7 @@ func (s *Service) release(rows []claimedRow) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := s.db.WithContext(ctx).Exec(`UPDATE patch_resource_normalize
-		SET lease_until = now(), attempts = attempts - 1, claimed_at = NULL, updated_at = now()
-		WHERE source_artifact_uuid IN ? AND state = 'claimed'`, uuids).Error; err != nil {
+	if err := s.q.ReleaseLeases(ctx, uuids); err != nil {
 		slog.Warn("normalize: releasing unsent leases failed", "count", len(uuids), "error", err)
 	}
 }
@@ -330,15 +261,13 @@ func (s *Service) Complete(ctx context.Context, resourceID, botUserID int, req C
 	if !strings.HasSuffix(strings.ToLower(req.Filename), ".zip") || strings.ContainsAny(req.Filename, `/\`) {
 		return nil, unusable(fmt.Sprintf("filename %q is not a bare name ending in .zip", req.Filename))
 	}
-	db := s.db.WithContext(ctx)
 
-	var prior []model.PatchResourceNormalize
-	if err := db.Where("source_artifact_uuid = ? AND state = 'done'", req.SourceArtifactUUID).
-		Limit(1).Find(&prior).Error; err != nil {
+	prior, err := s.q.GetDoneJob(ctx, req.SourceArtifactUUID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	if len(prior) > 0 {
-		if prior[0].ResourceID != resourceID || prior[0].ArtifactUUID != req.ArtifactUUID {
+	if err == nil {
+		if prior.ResourceID != resourceID || prior.ArtifactUUID != req.ArtifactUUID {
 			return nil, ErrAlreadyDone
 		}
 		meta, err := s.art.Get(ctx, req.ArtifactUUID)
@@ -348,12 +277,11 @@ func (s *Service) Complete(ctx context.Context, resourceID, botUserID int, req C
 		if err := s.rename(ctx, meta, req.Filename); err != nil {
 			return nil, err
 		}
-		return &prior[0], nil
+		return jobModel(prior), nil
 	}
 
-	var promoting bool
-	if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM patch_resource_repack WHERE resource_id = ? AND artifact_uuid = ?)`,
-		resourceID, req.ArtifactUUID).Scan(&promoting).Error; err != nil {
+	promoting, err := s.q.IsOwnRepack(ctx, sqlcgen.IsOwnRepackParams{ResourceID: resourceID, ArtifactUUID: req.ArtifactUUID})
+	if err != nil {
 		return nil, err
 	}
 	if !promoting {
@@ -379,32 +307,21 @@ func (s *Service) Complete(ctx context.Context, resourceID, botUserID int, req C
 		return nil, unusable(fmt.Sprintf("its name %q does not end in .zip", meta.Name))
 	}
 
-	var out model.PatchResourceNormalize
-	err = db.Transaction(func(tx *gorm.DB) error {
-		var res struct {
-			Storage      string
-			ArtifactUUID string
-			Password     string
-			Size         string
+	var out sqlcgen.PatchResourceNormalize
+	err = database.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		file, err := q.LockResourceFile(ctx, resourceID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
-		found := tx.Raw(`SELECT storage, artifact_uuid, password, size FROM patch_resource WHERE id = ? FOR UPDATE`,
-			resourceID).Scan(&res)
-		if found.Error != nil {
-			return found.Error
-		}
-		if found.RowsAffected == 0 || res.Storage != "s3" {
+		if err != nil || file.Storage != "s3" {
 			return ErrResourceNotFound
 		}
-		if res.ArtifactUUID != req.SourceArtifactUUID {
+		if file.ArtifactUUID != req.SourceArtifactUUID {
 			return ErrSourceChanged
 		}
-
-		var taken bool
-		if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM patch_resource WHERE artifact_uuid = ?)
-			OR EXISTS (SELECT 1 FROM patch_resource_repack WHERE artifact_uuid = ? AND resource_id <> ?)
-			OR EXISTS (SELECT 1 FROM patch_resource_repack_purge WHERE artifact_uuid = ?)
-			OR EXISTS (SELECT 1 FROM patch_resource_normalize WHERE artifact_uuid = ?)`,
-			req.ArtifactUUID, req.ArtifactUUID, resourceID, req.ArtifactUUID, req.ArtifactUUID).Scan(&taken).Error; err != nil {
+		taken, err := q.IsProductTaken(ctx, sqlcgen.IsProductTakenParams{ArtifactUUID: req.ArtifactUUID, ResourceID: resourceID})
+		if err != nil {
 			return err
 		}
 		if taken {
@@ -413,50 +330,35 @@ func (s *Service) Complete(ctx context.Context, resourceID, botUserID int, req C
 
 		opened := req.Password
 		if opened == "" {
-			opened = res.Password
-		}
-		var comment string
-		if req.ArchiveComment != nil {
-			comment = *req.ArchiveComment
+			opened = file.Password
 		}
 		// The job is written first: 050's change-feed trigger reads it to log
 		// the swap below as `normalized`.
-		if err := tx.Raw(`INSERT INTO patch_resource_normalize
-				(source_artifact_uuid, resource_id, state, artifact_uuid, blake3, bytes, file_count,
-				 has_archives, source_password, source_size, source_comment)
-			VALUES (?, ?, 'done', ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (source_artifact_uuid) DO UPDATE SET
-				state = 'done',
-				lease_until = NULL,
-				artifact_uuid = EXCLUDED.artifact_uuid,
-				blake3 = EXCLUDED.blake3,
-				bytes = EXCLUDED.bytes,
-				file_count = EXCLUDED.file_count,
-				has_archives = EXCLUDED.has_archives,
-				source_password = EXCLUDED.source_password,
-				source_size = EXCLUDED.source_size,
-				source_comment = EXCLUDED.source_comment,
-				code = '',
-				message = '',
-				updated_at = now()
-			RETURNING *`,
-			req.SourceArtifactUUID, resourceID, req.ArtifactUUID, req.Blake3, req.Bytes, req.FileCount,
-			req.HasArchives, opened, res.Size, req.ArchiveComment,
-		).Scan(&out).Error; err != nil {
+		out, err = q.FinishJob(ctx, sqlcgen.FinishJobParams{
+			SourceArtifactUUID: req.SourceArtifactUUID, ResourceID: resourceID, ArtifactUUID: req.ArtifactUUID,
+			Blake3: req.Blake3, Bytes: req.Bytes, FileCount: req.FileCount, HasArchives: req.HasArchives,
+			SourcePassword: opened, SourceSize: file.Size, SourceComment: req.ArchiveComment,
+		})
+		if err != nil {
 			return err
 		}
 
-		// Raw SQL, so GORM's autoUpdateTime leaves `updated` alone: the owner
-		// ruled that nothing but the file changes.
-		if err := tx.Exec(`UPDATE patch_resource
-			SET artifact_uuid = ?, size = ?, blake3 = ?, password = CASE WHEN ? THEN ? ELSE '' END, archive_comment = ?
-			WHERE id = ?`,
-			req.ArtifactUUID, displaySize(req.Bytes), req.Blake3, req.HasArchives, opened, comment, resourceID).Error; err != nil {
+		swap := sqlcgen.SwapResourceFileParams{
+			ID: resourceID, ArtifactUUID: req.ArtifactUUID, Size: displaySize(req.Bytes), Blake3: req.Blake3,
+		}
+		// Archives nested in the zip keep their own password; the zip has none.
+		if req.HasArchives {
+			swap.Password = opened
+		}
+		if req.ArchiveComment != nil {
+			swap.ArchiveComment = *req.ArchiveComment
+		}
+		if err := q.SwapResourceFile(ctx, swap); err != nil {
 			return err
 		}
-		return tx.Exec(`INSERT INTO patch_resource_repack_purge (artifact_uuid, resource_id, next_attempt_at)
-			VALUES (?, ?, now() + make_interval(secs => ?))
-			ON CONFLICT (artifact_uuid) DO NOTHING`, req.SourceArtifactUUID, resourceID, keepOriginal.Seconds()).Error
+		return q.QueueOriginalPurge(ctx, sqlcgen.QueueOriginalPurgeParams{
+			ArtifactUUID: req.SourceArtifactUUID, ResourceID: resourceID, KeepSeconds: keepOriginal.Seconds(),
+		})
 	})
 	if errors.Is(err, ErrSourceChanged) || errors.Is(err, ErrResourceNotFound) {
 		s.discard(ctx, resourceID, req.ArtifactUUID)
@@ -467,7 +369,17 @@ func (s *Service) Complete(ctx context.Context, resourceID, botUserID int, req C
 	if err := s.rename(ctx, meta, req.Filename); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return jobModel(out), nil
+}
+
+func jobModel(j sqlcgen.PatchResourceNormalize) *model.PatchResourceNormalize {
+	return &model.PatchResourceNormalize{
+		SourceArtifactUUID: j.SourceArtifactUUID, ResourceID: j.ResourceID, State: j.State, Attempts: j.Attempts,
+		LeaseUntil: j.LeaseUntil, ClaimedAt: j.ClaimedAt, ArtifactUUID: j.ArtifactUUID, Blake3: j.Blake3,
+		Bytes: j.Bytes, FileCount: j.FileCount, HasArchives: j.HasArchives, SourcePassword: j.SourcePassword,
+		SourceSize: j.SourceSize, SourceComment: j.SourceComment, Code: j.Code, Message: j.Message,
+		CreatedAt: j.CreatedAt, UpdatedAt: j.UpdatedAt,
+	}
 }
 
 // rename runs after the swap, so it can only touch a file the swap verified as
@@ -487,11 +399,9 @@ func (s *Service) rename(ctx context.Context, meta *artifactclient.ArtifactRespo
 // replaced while the forge built it. Nothing else holds it, and the forge has
 // no lane to delete its own uploads.
 func (s *Service) discard(ctx context.Context, resourceID int, uuid string) {
-	if err := s.db.WithContext(context.WithoutCancel(ctx)).Exec(`INSERT INTO patch_resource_repack_purge (artifact_uuid, resource_id)
-		SELECT ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM patch_resource WHERE artifact_uuid = ?)
-			AND NOT EXISTS (SELECT 1 FROM patch_resource_repack WHERE artifact_uuid = ?)
-		ON CONFLICT (artifact_uuid) DO NOTHING`, uuid, resourceID, uuid, uuid).Error; err != nil {
+	if err := s.q.QueueStaleProduct(context.WithoutCancel(ctx), sqlcgen.QueueStaleProductParams{
+		ArtifactUUID: uuid, ResourceID: resourceID,
+	}); err != nil {
 		slog.Warn("normalize: queueing a stale product for deletion failed",
 			"resource_id", resourceID, "artifact_uuid", uuid, "error", err)
 	}
@@ -510,27 +420,20 @@ func (s *Service) Fail(ctx context.Context, resourceID int, req FailRequest) err
 }
 
 func (s *Service) markFailed(ctx context.Context, resourceID int, source, code, message string) error {
-	var prior []string
-	res := s.db.WithContext(ctx).Raw(`UPDATE patch_resource_normalize n
-		SET state = 'failed', code = ?, message = ?, lease_until = NULL, updated_at = now()
-		FROM patch_resource_normalize o
-		WHERE o.source_artifact_uuid = n.source_artifact_uuid
-			AND n.source_artifact_uuid = ? AND n.resource_id = ? AND n.state <> 'done'
-		RETURNING o.state`,
-		code, message, source, resourceID).Scan(&prior)
-	if res.Error != nil {
-		return res.Error
-	}
-	if len(prior) > 0 {
-		if code == "wrong_password" && prior[0] == "claimed" {
+	prior, err := s.q.FailJob(ctx, sqlcgen.FailJobParams{
+		SourceArtifactUUID: source, ResourceID: resourceID, Code: code, Message: message,
+	})
+	if err == nil {
+		if code == "wrong_password" && prior == "claimed" {
 			s.notifyWrongPassword(ctx, resourceID, source)
 		}
 		return nil
 	}
-	var done bool
-	if err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM patch_resource_normalize
-		WHERE source_artifact_uuid = ? AND resource_id = ? AND state = 'done')`, source, resourceID).
-		Scan(&done).Error; err != nil {
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	done, err := s.q.IsJobDone(ctx, sqlcgen.IsJobDoneParams{SourceArtifactUUID: source, ResourceID: resourceID})
+	if err != nil {
 		return err
 	}
 	if done {
@@ -542,16 +445,9 @@ func (s *Service) markFailed(ctx context.Context, resourceID int, source, code, 
 // notifyWrongPassword tells the author once per file: a failure is terminal,
 // and only a claimed job turns into one.
 func (s *Service) notifyWrongPassword(ctx context.Context, resourceID int, source string) {
-	err := s.db.WithContext(context.WithoutCancel(ctx)).Exec(`INSERT INTO user_message
-			(type, content, status, link, sender_id, recipient_id, created, updated)
-		SELECT 'system',
-			'您发布的补丁资源' || CASE WHEN r.name = '' THEN '' ELSE '「' || r.name || '」' END ||
-			CASE WHEN r.password = '' THEN '是加密压缩包，但没有填写解压密码'
-				ELSE '填写的解压密码无法解开压缩包' END ||
-			'，下载的用户无法解压。请编辑资源，填写正确的解压密码。',
-			0, '/resource/' || r.id, NULL, r.user_id, now(), now()
-		FROM patch_resource r
-		WHERE r.id = ? AND r.artifact_uuid = ?`, resourceID, source).Error
+	err := s.q.NotifyWrongPassword(context.WithoutCancel(ctx), sqlcgen.NotifyWrongPasswordParams{
+		ID: resourceID, ArtifactUUID: source,
+	})
 	if err != nil {
 		slog.Warn("normalize: notifying the author of a wrong password failed", "resource_id", resourceID, "error", err)
 	}

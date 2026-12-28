@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,15 +28,21 @@ func main() {
 	cfg := config.Load()
 	logger.Init(cfg.Server.Mode)
 
-	db := database.NewPostgres(cfg.Database, cfg.Server.Mode)
+	ctx := context.Background()
+	db, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		slog.Error("连接数据库失败", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
 	mp := moemoepoint.New(moemoepoint.Config{
 		BaseURL:      cfg.OAuth.ServerURL,
 		ClientID:     cfg.OAuth.ClientID,
 		ClientSecret: cfg.OAuth.ClientSecret,
 	})
 
-	var ids []int
-	if err := db.Table("user").Order("id").Pluck("id", &ids).Error; err != nil {
+	ids, err := database.Column[int](ctx, db, `SELECT id FROM "user" ORDER BY id`)
+	if err != nil {
 		slog.Error("拉取本地用户 id 失败", "error", err)
 		return
 	}
@@ -52,7 +59,7 @@ func main() {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 
 			bal, err := mp.Balance(ctx, uid)
@@ -65,13 +72,13 @@ func main() {
 				atomic.AddInt64(&synced, 1)
 				return
 			}
-			res := db.Exec(`UPDATE "user" SET moemoepoint = ? WHERE id = ?`, bal, uid)
-			if res.Error != nil {
+			n, err := database.Exec(ctx, db, `UPDATE "user" SET moemoepoint = $1 WHERE id = $2`, bal, uid)
+			if err != nil {
 				atomic.AddInt64(&failed, 1)
-				slog.Warn("写入本地缓存失败", "user_id", uid, "balance", bal, "error", res.Error)
+				slog.Warn("写入本地缓存失败", "user_id", uid, "balance", bal, "error", err)
 				return
 			}
-			if res.RowsAffected == 0 {
+			if n == 0 {
 				atomic.AddInt64(&unchanged, 1)
 				return
 			}

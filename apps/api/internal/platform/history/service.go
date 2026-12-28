@@ -29,7 +29,7 @@ type Works interface {
 }
 
 type PatchRows interface {
-	PatchRows(ids []int) (map[int]patchModel.Patch, error)
+	PatchMap(ctx context.Context, ids []int) (map[int]patchModel.Patch, error)
 }
 
 type ResourceCards interface {
@@ -97,7 +97,7 @@ func (s *Service) Works(ctx context.Context, accessToken, contentLimit, cursor s
 	if err != nil {
 		return out, err
 	}
-	local, err := s.patches.PatchRows(ids)
+	local, err := s.patches.PatchMap(ctx, ids)
 	if err != nil {
 		return out, err
 	}

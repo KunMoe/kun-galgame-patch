@@ -12,6 +12,7 @@ import (
 	"kun-galgame-patch-api/internal/platform/community/anchor"
 	"kun-galgame-patch-api/internal/platform/community/inbox"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/errors"
@@ -19,12 +20,12 @@ import (
 	"kun-galgame-patch-api/pkg/upstream"
 	"kun-galgame-patch-api/pkg/userclient"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // AuditLogger records a moderator action. Nil in tests.
 type AuditLogger interface {
-	CreateLog(userID int, action string, detail any) error
+	CreateLog(ctx context.Context, userID int, action string, detail any) error
 }
 
 type Service struct {
@@ -33,7 +34,8 @@ type Service struct {
 	anchors   *anchor.Resolver
 	users     *userclient.Client
 	galgame   *galgameClient.Client
-	db        *gorm.DB
+	pool      *pgxpool.Pool
+	messages  *messageRepo.MessageRepository
 	mp        *moemoepoint.Awarder
 	audit     AuditLogger
 	inbox     *inbox.Inbox
@@ -45,14 +47,14 @@ func New(
 	anchors *anchor.Resolver,
 	users *userclient.Client,
 	galgame *galgameClient.Client,
-	db *gorm.DB,
+	pool *pgxpool.Pool,
 	mp *moemoepoint.Awarder,
 	audit AuditLogger,
 	notifications *inbox.Inbox,
 ) *Service {
 	return &Service{
 		community: community, repo: repo, anchors: anchors,
-		users: users, galgame: galgame, db: db, mp: mp, audit: audit,
+		users: users, galgame: galgame, pool: pool, messages: messageRepo.New(pool), mp: mp, audit: audit,
 		inbox: notifications,
 	}
 }
@@ -203,8 +205,8 @@ type LocateResult struct {
 
 // Locate resolves a PRE-CUTOVER comment id through the import's map. Links
 // minted since the cutover already carry a post id and never reach this.
-func (s *Service) Locate(legacyID int) (*LocateResult, *errors.AppError) {
-	row, err := s.repo.FindMapByLegacyID(legacyID)
+func (s *Service) Locate(ctx context.Context, legacyID int) (*LocateResult, *errors.AppError) {
+	row, err := s.repo.FindMapByLegacyID(ctx, legacyID)
 	if err != nil {
 		return nil, errors.ErrInternal("")
 	}
@@ -235,7 +237,7 @@ func (s *Service) resolvePost(ctx context.Context, postID int64, viewerID int) (
 		if row.Post.ID != postID {
 			continue
 		}
-		surface, ok, err := s.surfaceFor(row.Thread.AnchorKind, row.Thread.AnchorID)
+		surface, ok, err := s.surfaceFor(ctx, row.Thread.AnchorKind, row.Thread.AnchorID)
 		if err != nil {
 			return nil, Surface{}, err
 		}
@@ -247,8 +249,8 @@ func (s *Service) resolvePost(ctx context.Context, postID int64, viewerID int) (
 	return nil, Surface{}, errCommentNotFound
 }
 
-func (s *Service) surfaceFor(anchorKind int32, anchorID string) (Surface, bool, error) {
-	targets, err := s.anchors.Resolve([]anchor.Ref{{Kind: anchorKind, ID: anchorID}})
+func (s *Service) surfaceFor(ctx context.Context, anchorKind int32, anchorID string) (Surface, bool, error) {
+	targets, err := s.anchors.Resolve(ctx, []anchor.Ref{{Kind: anchorKind, ID: anchorID}})
 	if err != nil {
 		return Surface{}, false, err
 	}
@@ -287,6 +289,6 @@ func (s *Service) brief(ctx context.Context, userID int) *userclient.Brief {
 
 // ResourceRef answers who published a resource and which game it hangs off —
 // the two facts a resource wall needs before it can be addressed at all.
-func (s *Service) ResourceRef(resourceID int) (*repository.ResourceRef, error) {
-	return s.repo.ResourceRef(resourceID)
+func (s *Service) ResourceRef(ctx context.Context, resourceID int) (*repository.ResourceRef, error) {
+	return s.repo.ResourceRef(ctx, resourceID)
 }

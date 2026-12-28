@@ -2,36 +2,23 @@ package rating
 
 import (
 	"context"
-	"os"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"testing"
 	"time"
 
 	"kun-galgame-patch-api/pkg/catalogv2"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 059, with `go test -count=1 -p 1`.
-func mirrorDB(t *testing.T) *gorm.DB {
+func mirrorDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT to_regclass('galgame_rating') IS NOT NULL`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 059: %v", err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM galgame_rating WHERE work_id BETWEEN 990000 AND 990099`)
-		db.Exec(`DELETE FROM cron_state WHERE name = ?`, mirrorCronName)
+		testdb.Exec(t, db, `DELETE FROM galgame_rating WHERE work_id BETWEEN 990000 AND 990099`)
+		testdb.Exec(t, db, `DELETE FROM cron_state WHERE name = $1`, mirrorCronName)
 	}
 	clean()
 	t.Cleanup(clean)
@@ -56,18 +43,18 @@ func TestMirrorRewritesOnlyAChangedRating(t *testing.T) {
 	store := NewStore(mirrorDB(t))
 	r := centralRating(990001, 7, 990001, "好")
 
-	if changed, err := store.Mirror(r); err != nil || !changed {
+	if changed, err := store.Mirror(t.Context(), r); err != nil || !changed {
 		t.Fatalf("first mirror: changed %v, err %v", changed, err)
 	}
-	if changed, err := store.Mirror(r); err != nil || changed {
+	if changed, err := store.Mirror(t.Context(), r); err != nil || changed {
 		t.Fatalf("replay of the same rating: changed %v, err %v; want nothing written", changed, err)
 	}
 
 	r.State, r.Completion = "on_hold", nil
-	if changed, err := store.Mirror(r); err != nil || !changed {
+	if changed, err := store.Mirror(t.Context(), r); err != nil || !changed {
 		t.Fatalf("author state moved: changed %v, err %v", changed, err)
 	}
-	got, err := store.Get(990001)
+	got, err := store.Get(t.Context(), 990001)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,16 +68,16 @@ func TestMirrorRewritesOnlyAChangedRating(t *testing.T) {
 func TestMirrorTakesCookedSummaryAlone(t *testing.T) {
 	store := NewStore(mirrorDB(t))
 	r := centralRating(990004, 7, 990004, "好 ||结局||")
-	if _, err := store.Mirror(r); err != nil {
+	if _, err := store.Mirror(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
 
 	r.ShortSummaryHTML = `<p>好 <span class="kun-spoiler kun-spoiler-hidden">结局</span></p>`
 	r.ShortSummaryText, r.ShortSummaryHasSpoiler = "好 ███", true
-	if changed, err := store.Mirror(r); err != nil || !changed {
+	if changed, err := store.Mirror(t.Context(), r); err != nil || !changed {
 		t.Fatalf("backfilled rating: changed %v, err %v", changed, err)
 	}
-	got, err := store.Get(990004)
+	got, err := store.Get(t.Context(), 990004)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,20 +90,20 @@ func TestMirrorTakesCookedSummaryAlone(t *testing.T) {
 // new rating, and the unique (user, work) must not refuse the new one.
 func TestMirrorReplacesAnotherIDOnTheSameUserAndWork(t *testing.T) {
 	store := NewStore(mirrorDB(t))
-	if _, err := store.Mirror(centralRating(990002, 7, 990002, "old")); err != nil {
+	if _, err := store.Mirror(t.Context(), centralRating(990002, 7, 990002, "old")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Mirror(centralRating(990003, 7, 990002, "new")); err != nil {
+	if _, err := store.Mirror(t.Context(), centralRating(990003, 7, 990002, "new")); err != nil {
 		t.Fatalf("replacement refused: %v", err)
 	}
-	if _, err := store.Get(990002); err != ErrNotFound {
+	if _, err := store.Get(t.Context(), 990002); err != ErrNotFound {
 		t.Errorf("replaced rating still mirrored: %v", err)
 	}
-	rows, total, err := store.ListByWork(990002, 0, 10)
+	rows, total, err := store.ListByWork(t.Context(), 990002, 0, 10)
 	if err != nil || total != 1 || rows[0].ID != 990003 {
 		t.Fatalf("list = %+v (%d), err %v", rows, total, err)
 	}
-	if dropped, err := store.Drop(990002); err != nil || dropped {
+	if dropped, err := store.Drop(t.Context(), 990002); err != nil || dropped {
 		t.Errorf("late gone of the replaced id: dropped %v, err %v", dropped, err)
 	}
 }
@@ -157,7 +144,7 @@ func TestSyncKeepsTheLastFullPageCursor(t *testing.T) {
 	if want := []string{"", "cur_full", "cur_full"}; len(feed.cursors) != 3 || feed.cursors[2] != want[2] {
 		t.Errorf("cursors read = %q, want %q", feed.cursors, want)
 	}
-	if _, total, _ := NewStore(db).ListByWork(990010, 0, 10); total != 1 {
+	if _, total, _ := NewStore(db).ListByWork(t.Context(), 990010, 0, 10); total != 1 {
 		t.Errorf("work 990010 has %d ratings, want 1", total)
 	}
 }

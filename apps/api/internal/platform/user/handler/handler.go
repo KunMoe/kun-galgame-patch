@@ -85,7 +85,7 @@ func (h *UserHandler) GetUserPatches(c fiber.Ctx) error {
 	}
 
 	cl := utils.ContentLimitForListBrowse(c)
-	patches, total, err := h.service.GetUserPatches(userID, req.Page, req.Limit, utils.IncludeEmptyGalgames(c), cl)
+	patches, total, err := h.service.GetUserPatches(c.Context(), userID, req.Page, req.Limit, utils.IncludeEmptyGalgames(c), cl)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -164,7 +164,7 @@ func (h *UserHandler) GetUserContributions(c fiber.Ctx) error {
 	}
 
 	cl := utils.ContentLimitForListBrowse(c)
-	patches, total, err := h.service.GetUserContributions(userID, req.Page, req.Limit, utils.IncludeEmptyGalgames(c), cl)
+	patches, total, err := h.service.GetUserContributions(c.Context(), userID, req.Page, req.Limit, utils.IncludeEmptyGalgames(c), cl)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -281,7 +281,7 @@ func (h *UserHandler) GetFollowing(c fiber.Ctx) error {
 
 func (h *UserHandler) CheckIn(c fiber.Ctx) error {
 	user := middleware.MustGetUser(c)
-	points, err := h.service.CheckIn(user.ID)
+	points, err := h.service.CheckIn(c.Context(), user.ID)
 	if err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}

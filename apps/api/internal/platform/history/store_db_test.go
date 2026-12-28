@@ -2,15 +2,11 @@ package history
 
 import (
 	"context"
-	"os"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"testing"
 	"time"
 
 	"kun-galgame-patch-api/pkg/catalogv2"
-
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 const (
@@ -25,36 +21,23 @@ const (
 // 061, with `go test -count=1 -p 1`.
 func historyDB(t *testing.T) *Store {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT to_regclass('resource_view_history') IS NOT NULL`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 061: %v", err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM browsing_history_control WHERE user_id = ?`, historyUser)
-		db.Exec(`DELETE FROM patch_resource WHERE id BETWEEN ? AND ?`, historyResource, historyOther)
-		db.Exec(`DELETE FROM patch WHERE id = ?`, historyPage)
-		db.Exec(`DELETE FROM "user" WHERE id = ?`, historyUser)
+		testdb.Exec(t, db, `DELETE FROM browsing_history_control WHERE user_id = $1`, historyUser)
+		testdb.Exec(t, db, `DELETE FROM patch_resource WHERE id BETWEEN $1 AND $2`, historyResource, historyOther)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id = $1`, historyPage)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, historyUser)
 	}
 	clean()
 	t.Cleanup(clean)
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if err := db.Exec(q, args...).Error; err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
+		testdb.Exec(t, db, q, args...)
 	}
-	exec(`INSERT INTO "user" (id, updated) VALUES (?, now())`, historyUser)
-	exec(`INSERT INTO patch (id, vndb_id, user_id, updated) VALUES (?, 'v-history', ?, now())`, historyPage, historyUser)
+	exec(`INSERT INTO "user" (id, updated) VALUES ($1, now())`, historyUser)
+	exec(`INSERT INTO patch (id, vndb_id, user_id, updated) VALUES ($1, 'v-history', $2, now())`, historyPage, historyUser)
 	for id, status := range map[int]int{historyResource: 0, historyHidden: 2, historyOther: 0} {
-		exec(`INSERT INTO patch_resource (id, storage, user_id, galgame_id, status, updated) VALUES (?, 's3', ?, ?, ?, now())`,
+		exec(`INSERT INTO patch_resource (id, storage, user_id, galgame_id, status, updated) VALUES ($1, 's3', $2, $3, $4, now())`,
 			id, historyUser, historyPage, status)
 	}
 	return NewStore(db)
@@ -63,10 +46,8 @@ func historyDB(t *testing.T) *Store {
 func (s *Store) viewCount(t *testing.T, resourceID int) int {
 	t.Helper()
 	var n []int
-	if err := s.db.Raw(`SELECT view_count FROM resource_view_history WHERE user_id = ? AND resource_id = ?`,
-		historyUser, resourceID).Scan(&n).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, s.pool, &n, `SELECT view_count FROM resource_view_history WHERE user_id = $1 AND resource_id = $2`,
+		historyUser, resourceID)
 	if len(n) == 0 {
 		return 0
 	}

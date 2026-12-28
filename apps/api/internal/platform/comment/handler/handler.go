@@ -7,24 +7,23 @@ import (
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/comment/service"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
-	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/perm"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/gorm"
 )
 
 type Handler struct {
 	service *service.Service
 	galgame *galgameClient.Client
-	db      *gorm.DB
+	patches *patchRepo.PatchRepository
 }
 
-func New(svc *service.Service, galgame *galgameClient.Client, db *gorm.DB) *Handler {
-	return &Handler{service: svc, galgame: galgame, db: db}
+func New(svc *service.Service, galgame *galgameClient.Client, patches *patchRepo.PatchRepository) *Handler {
+	return &Handler{service: svc, galgame: galgame, patches: patches}
 }
 
 type wallRequest struct {
@@ -214,7 +213,7 @@ func (h *Handler) LocateComment(c fiber.Ctx) error {
 	if err != nil || legacyID <= 0 {
 		return response.Error(c, errors.ErrBadRequest("legacy_id is required"))
 	}
-	res, appErr := h.service.Locate(legacyID)
+	res, appErr := h.service.Locate(c.Context(), legacyID)
 	if appErr != nil {
 		return response.Error(c, appErr)
 	}
@@ -283,7 +282,7 @@ func (h *Handler) GetUserComments(c fiber.Ctx) error {
 	return response.OK(c, page)
 }
 
-func (h *Handler) summaryDB() service.PatchSummaryDB { return patchSummaryFinder{db: h.db} }
+func (h *Handler) summaryDB() service.PatchSummaryDB { return h.patches }
 
 // gate keeps a wall behind the same content limit the page it belongs to is
 // behind: a comment read must not be the way an NSFW game leaks.
@@ -304,7 +303,7 @@ func (h *Handler) resourceSurface(c fiber.Ctx) (service.Surface, *errors.AppErro
 	if appErr != nil {
 		return service.Surface{}, appErr
 	}
-	ref, err := h.service.ResourceRef(resourceID)
+	ref, err := h.service.ResourceRef(c.Context(), resourceID)
 	if err != nil || ref.Status == 2 {
 		return service.Surface{}, errors.ErrNotFound("resource not found")
 	}
@@ -344,18 +343,4 @@ func deleteReason(c fiber.Ctx) string {
 	}
 	_ = c.Bind().JSON(&body)
 	return clampReason(body.Reason)
-}
-
-// patchSummaryFinder is the vndb-id lookup the feed rows' game names are built
-// from. Same shape as the one in internal/common: the summary builder takes the
-// interface, not the table.
-type patchSummaryFinder struct{ db *gorm.DB }
-
-func (p patchSummaryFinder) LookupPatchesByIDs(ids []int) ([]patchModel.Patch, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	var rows []patchModel.Patch
-	err := p.db.Select("id", "vndb_id").Where("id IN ?", ids).Find(&rows).Error
-	return rows, err
 }

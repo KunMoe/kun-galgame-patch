@@ -7,10 +7,11 @@ import (
 	"net/http"
 	"time"
 
+	"kun-galgame-patch-api/internal/platform/community/activitypush/sqlcgen"
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/upstream"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const claimLimit = 100
@@ -31,10 +32,10 @@ type Pusher struct {
 }
 
 // New builds a pusher that links to origin (scheme://host, no trailing slash).
-func New(db *gorm.DB, community Community, catalog Catalog, origin string) *Pusher {
+func New(pool *pgxpool.Pool, community Community, catalog Catalog, origin string) *Pusher {
 	return &Pusher{
-		store:     store{db: db},
-		resolver:  resolver{db: db, catalog: catalog, origin: origin},
+		store:     newStore(pool),
+		resolver:  resolver{q: sqlcgen.New(pool), catalog: catalog, origin: origin},
 		community: community,
 		now:       time.Now,
 	}

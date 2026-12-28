@@ -97,7 +97,7 @@ func (s *Service) PurgeAuthor(ctx context.Context, userID int) (int64, error) {
 		for _, row := range res.Posts {
 			refs = append(refs, anchor.Ref{Kind: row.Thread.AnchorKind, ID: row.Thread.AnchorID})
 		}
-		targets, err := s.anchors.Resolve(refs)
+		targets, err := s.anchors.Resolve(ctx, refs)
 		if err != nil {
 			return 0, fmt.Errorf("resolve purged anchors: %w", err)
 		}
@@ -120,7 +120,7 @@ func (s *Service) PurgeAuthor(ctx context.Context, userID int) (int64, error) {
 		return 0, fmt.Errorf("community author purge: %w", err)
 	}
 	for patchID, n := range perPatch {
-		s.repo.BumpCommentCount(patchID, -n)
+		s.repo.BumpCommentCount(ctx, patchID, -n)
 	}
 	return result.PostsPurged, nil
 }

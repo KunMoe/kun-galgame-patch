@@ -67,12 +67,12 @@ func sortFolders(rows []catalogv2.Folder) {
 	})
 }
 
-func (s *PatchService) LegacyRedirect(oldID int) (int, bool) {
-	return s.repo.LegacyRedirect(oldID)
+func (s *PatchService) LegacyRedirect(ctx context.Context, oldID int) (int, bool) {
+	return s.repo.LegacyRedirect(ctx, oldID)
 }
 
-func (s *PatchService) MergeRedirect(workID int) (int, bool) {
-	return s.repo.MergeRedirect(workID)
+func (s *PatchService) MergeRedirect(ctx context.Context, workID int) (int, bool) {
+	return s.repo.MergeRedirect(ctx, workID)
 }
 
 func (s *PatchService) workIDOf(patchID int) (int64, error) {
@@ -234,7 +234,7 @@ func (s *PatchService) FolderPatches(ctx context.Context, token string, folderID
 	for _, it := range items {
 		workIDs = append(workIDs, it.WorkID)
 	}
-	here, mErr := s.repo.ExistingPatchIDs(patchIDsOf(workIDs))
+	here, mErr := s.repo.ExistingPatchIDs(ctx, patchIDsOf(workIDs))
 	if mErr != nil {
 		return nil, nil, 0, mErr
 	}
@@ -249,7 +249,7 @@ func (s *PatchService) FolderPatches(ctx context.Context, token string, folderID
 	// dropped above, so paging on the catalog's count would leave trailing
 	// pages empty.
 	total := len(ids)
-	patches, pErr := s.repo.PatchesByIDsOrdered(pageOfIDs(ids, page, limit))
+	patches, pErr := s.repo.ListPatches(ctx, pageOfIDs(ids, page, limit))
 	if pErr != nil {
 		return nil, nil, 0, pErr
 	}

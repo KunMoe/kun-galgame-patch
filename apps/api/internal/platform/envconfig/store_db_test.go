@@ -3,38 +3,29 @@ package envconfig
 import (
 	"bytes"
 	"context"
-	"os"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"strings"
 	"testing"
 	"time"
 
 	"kun-galgame-patch-api/pkg/config"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, with
 // `go test -count=1 -p 1`.
-func testDB(t *testing.T) *gorm.DB {
+func testDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testdb.Open(t)
 	return db
 }
 
 func TestStoreSealsAuditsAndDeletes(t *testing.T) {
 	db := testDB(t)
 	clean := func() {
-		db.Exec(`DELETE FROM config_secret WHERE key LIKE 'KUN_ENVTEST_%'`)
-		db.Exec(`DELETE FROM config_secret_audit WHERE key LIKE 'KUN_ENVTEST_%'`)
+		testdb.Exec(t, db, `DELETE FROM config_secret WHERE key LIKE 'KUN_ENVTEST_%'`)
+		testdb.Exec(t, db, `DELETE FROM config_secret_audit WHERE key LIKE 'KUN_ENVTEST_%'`)
 	}
 	clean()
 	t.Cleanup(clean)
@@ -57,7 +48,7 @@ func TestStoreSealsAuditsAndDeletes(t *testing.T) {
 	}
 
 	var cipher []byte
-	db.Raw(`SELECT cipher FROM config_secret WHERE key = 'KUN_ENVTEST_API_KEY'`).Scan(&cipher)
+	testdb.Read(t, db, &cipher, `SELECT cipher FROM config_secret WHERE key = 'KUN_ENVTEST_API_KEY'`)
 	if bytes.Contains(cipher, []byte("nmk_live_second")) {
 		t.Fatal("the stored value is in the clear")
 	}
@@ -81,7 +72,7 @@ func TestStoreSealsAuditsAndDeletes(t *testing.T) {
 	}
 
 	var rows []AuditRow
-	db.Where("key LIKE 'KUN_ENVTEST_%'").Order("id").Find(&rows)
+	testdb.Read(t, db, &rows, `SELECT * FROM config_secret_audit WHERE key LIKE 'KUN_ENVTEST_%' ORDER BY id`)
 	if len(rows) != 4 {
 		t.Fatalf("audit rows = %d, want 4 (set, set, import, delete): %+v", len(rows), rows)
 	}

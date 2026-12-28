@@ -3,7 +3,7 @@ package enforce
 import (
 	"context"
 	"errors"
-	"os"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -12,27 +12,18 @@ import (
 
 	"kun-galgame-patch-api/internal/platform/trust/dto"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, with
 // `go test -count=1 -p 1`.
-func testDB(t *testing.T) (*gorm.DB, int64) {
+func testDB(t *testing.T) (*pgxpool.Pool, int64) {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testdb.Open(t)
 	base := time.Now().UnixNano() / 1000
 	t.Cleanup(func() {
-		db.Exec("DELETE FROM trust_disposition_applied WHERE disposition_id BETWEEN ? AND ?", base, base+100)
-		db.Exec("DELETE FROM trust_subject_watermark WHERE subject_id = ?", strconv.FormatInt(base, 10))
+		testdb.Exec(t, db, "DELETE FROM trust_disposition_applied WHERE disposition_id BETWEEN $1 AND $2", base, base+100)
+		testdb.Exec(t, db, "DELETE FROM trust_subject_watermark WHERE subject_id = $1", strconv.FormatInt(base, 10))
 	})
 	return db, base
 }

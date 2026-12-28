@@ -50,7 +50,7 @@ func newPrefApp(t *testing.T, fake *oauthPrefFake, clientID string) (*testutil.T
 	t.Cleanup(srv.Close)
 
 	svc := service.New(nil, nil, config.OAuthConfig{ServerURL: srv.URL, ClientID: clientID})
-	h := New(svc, nil, nil, nil, nil)
+	h := New(svc, nil, nil, nil)
 
 	ta := testutil.NewTestApp(t)
 	auth := middleware.Auth(ta.RDB, config.OAuthConfig{})

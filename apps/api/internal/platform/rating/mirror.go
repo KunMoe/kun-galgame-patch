@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"kun-galgame-patch-api/internal/infrastructure/cronstate"
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/pkg/catalogv2"
-
-	"gorm.io/gorm"
 )
 
 const (
@@ -23,13 +23,13 @@ type Feed interface {
 }
 
 type Mirror struct {
-	db    *gorm.DB
-	feed  Feed
-	store *Store
+	cursor cronstate.Cursor
+	feed   Feed
+	store  *Store
 }
 
-func NewMirror(db *gorm.DB, feed Feed, store *Store) *Mirror {
-	return &Mirror{db: db, feed: feed, store: store}
+func NewMirror(db database.Conn, feed Feed, store *Store) *Mirror {
+	return &Mirror{cursor: cronstate.NewCursor(db, mirrorCronName), feed: feed, store: store}
 }
 
 func (m *Mirror) Configured() bool {
@@ -37,7 +37,7 @@ func (m *Mirror) Configured() bool {
 }
 
 func (m *Mirror) Sync(ctx context.Context) (int, error) {
-	cursor, err := m.readCursor()
+	cursor, err := m.cursor.Load(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -47,7 +47,7 @@ func (m *Mirror) Sync(ctx context.Context) (int, error) {
 		if err != nil {
 			return applied, fmt.Errorf("fetch ratings changes: %w", err)
 		}
-		n, err := m.apply(page.Items)
+		n, err := m.apply(ctx, page.Items)
 		applied += n
 		if err != nil {
 			return applied, err
@@ -58,25 +58,25 @@ func (m *Mirror) Sync(ctx context.Context) (int, error) {
 			return applied, nil
 		}
 		cursor = page.NextCursor
-		if err := m.writeCursor(cursor); err != nil {
+		if err := m.cursor.Save(ctx, cursor); err != nil {
 			return applied, err
 		}
 	}
 	return applied, nil
 }
 
-func (m *Mirror) apply(items []catalogv2.RatingChange) (int, error) {
+func (m *Mirror) apply(ctx context.Context, items []catalogv2.RatingChange) (int, error) {
 	applied := 0
 	for _, it := range items {
 		var changed bool
 		var err error
 		if it.Gone || it.Rating == nil {
-			changed, err = m.store.Drop(it.ID)
+			changed, err = m.store.Drop(ctx, it.ID)
 		} else if it.Rating.WorkID <= 0 || it.Rating.UserID <= 0 {
 			slog.Warn("ratings mirror: skipped a rating without its work or author", "rating_id", it.ID)
 			continue
 		} else {
-			changed, err = m.store.Mirror(it.Rating)
+			changed, err = m.store.Mirror(ctx, it.Rating)
 		}
 		if err != nil {
 			return applied, fmt.Errorf("mirror rating %d: %w", it.ID, err)
@@ -86,25 +86,4 @@ func (m *Mirror) apply(items []catalogv2.RatingChange) (int, error) {
 		}
 	}
 	return applied, nil
-}
-
-func (m *Mirror) readCursor() (string, error) {
-	var rows []string
-	if err := m.db.Raw(`SELECT COALESCE(last_cursor, '') FROM cron_state WHERE name = ?`, mirrorCronName).
-		Scan(&rows).Error; err != nil {
-		return "", fmt.Errorf("read ratings mirror cursor: %w", err)
-	}
-	if len(rows) == 0 {
-		return "", nil
-	}
-	return rows[0], nil
-}
-
-func (m *Mirror) writeCursor(cursor string) error {
-	return m.db.Exec(`
-		INSERT INTO cron_state(name, last_id, last_cursor, updated_at)
-		VALUES (?, 0, ?, NOW())
-		ON CONFLICT(name) DO UPDATE
-		SET last_cursor = EXCLUDED.last_cursor, updated_at = EXCLUDED.updated_at
-	`, mirrorCronName, cursor).Error
 }

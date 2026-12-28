@@ -2,11 +2,15 @@ package merge
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // restorePages gives the retired work its page back. It answers false when it
@@ -56,12 +60,9 @@ func (u *undo) takeBackRenumberedPage() error {
 		for _, r := range u.of(table, changeMoved) {
 			recorded = append(recorded, r.RowID)
 		}
-		q := u.tx.Table(table).Where("galgame_id = ?", u.newID)
-		if len(recorded) > 0 {
-			q = q.Where("id NOT IN ?", recorded)
-		}
-		var ids []int64
-		if err := q.Pluck("id", &ids).Error; err != nil {
+		ids, err := database.Column[int64](u.ctx, u.tx, fmt.Sprintf(
+			`SELECT id FROM %s WHERE galgame_id = $1 AND id <> ALL($2::bigint[])`, table), u.newID, recorded)
+		if err != nil {
 			return fmt.Errorf("find rows added to %s after the merge: %w", table, err)
 		}
 		if len(ids) > 0 {
@@ -69,7 +70,7 @@ func (u *undo) takeBackRenumberedPage() error {
 		}
 	}
 
-	if err := u.tx.Exec(`UPDATE patch SET id = ? WHERE id = ?`, u.oldID, u.newID).Error; err != nil {
+	if _, err := u.tx.Exec(u.ctx, `UPDATE patch SET id = $1 WHERE id = $2`, u.oldID, u.newID); err != nil {
 		return fmt.Errorf("renumber page %d back to %d: %w", u.newID, u.oldID, err)
 	}
 	if len(post) == 0 {
@@ -79,27 +80,26 @@ func (u *undo) takeBackRenumberedPage() error {
 		return err
 	}
 	for table, ids := range post {
-		if err := u.tx.Exec(fmt.Sprintf(`UPDATE %s SET galgame_id = ? WHERE id IN ?`, table), u.newID, ids).Error; err != nil {
+		if _, err := u.tx.Exec(u.ctx, fmt.Sprintf(`UPDATE %s SET galgame_id = $1 WHERE id = ANY($2::bigint[])`, table), u.newID, ids); err != nil {
 			return fmt.Errorf("keep %s published after the merge on %d: %w", table, u.newID, err)
 		}
 		u.report.count(&u.report.KeptOnSurvivor, table, len(ids))
 	}
-	return u.tx.Exec(`
+	_, err := u.tx.Exec(u.ctx, `
 		INSERT INTO user_patch_contribute_relation (user_id, galgame_id, updated)
-		SELECT DISTINCT user_id, ?::int, now() FROM patch_resource WHERE galgame_id = ?
-		ON CONFLICT DO NOTHING`, u.newID, u.newID).Error
+		SELECT DISTINCT user_id, $1::int, now() FROM patch_resource WHERE galgame_id = $1
+		ON CONFLICT DO NOTHING`, u.newID)
+	return err
 }
 
 func (u *undo) createSurvivorPage(post map[string][]int64) error {
-	var userID int
-	if ids := post["patch_resource"]; len(ids) > 0 {
-		u.tx.Raw(`SELECT user_id FROM patch_resource WHERE id IN ? ORDER BY created, id LIMIT 1`, ids).Scan(&userID)
-	}
-	if ids := post["user_patch_contribute_relation"]; userID == 0 && len(ids) > 0 {
-		u.tx.Raw(`SELECT user_id FROM user_patch_contribute_relation WHERE id IN ? ORDER BY id LIMIT 1`, ids).Scan(&userID)
-	}
-	if userID == 0 {
-		u.tx.Raw(`SELECT user_id FROM patch WHERE id = ?`, u.oldID).Scan(&userID)
+	userID, err := u.firstOf(
+		lookup{`SELECT user_id FROM patch_resource WHERE id = ANY($1::bigint[]) ORDER BY created, id LIMIT 1`, post["patch_resource"]},
+		lookup{`SELECT user_id FROM user_patch_contribute_relation WHERE id = ANY($1::bigint[]) ORDER BY id LIMIT 1`, post["user_patch_contribute_relation"]},
+		lookup{`SELECT user_id FROM patch WHERE id = $1`, u.oldID},
+	)
+	if err != nil {
+		return fmt.Errorf("find a publisher for page %d: %w", u.newID, err)
 	}
 	vndb := u.survivorVndb
 	if taken, err := u.taken("vndb_id", vndb); err != nil {
@@ -107,10 +107,10 @@ func (u *undo) createSurvivorPage(post map[string][]int64) error {
 	} else if vndb == "" || taken {
 		vndb = fmt.Sprintf("wiki-%d", u.newID)
 	}
-	if err := u.tx.Exec(`
-		INSERT INTO patch (id, vndb_id, user_id, is_stub, updated) VALUES (?, ?, ?, true, now())`,
+	if _, err := u.tx.Exec(u.ctx, `
+		INSERT INTO patch (id, vndb_id, user_id, is_stub, updated) VALUES ($1, $2, $3, true, now())`,
 		u.newID, vndb, userID,
-	).Error; err != nil {
+	); err != nil {
 		return fmt.Errorf("create a page for survivor %d: %w", u.newID, err)
 	}
 	return nil
@@ -125,10 +125,10 @@ func (u *undo) restoreSurvivor(retired json.RawMessage) error {
 		u.note("没有存续页 %d 的合并前后快照，其计数与字段保持现状", u.newID)
 		return nil
 	}
-	return u.tx.Exec(`
-		WITH b AS (SELECT * FROM jsonb_populate_record(NULL::patch, ?::jsonb)),
-		     a AS (SELECT * FROM jsonb_populate_record(NULL::patch, ?::jsonb)),
-		     l AS (SELECT * FROM jsonb_populate_record(NULL::patch, ?::jsonb))
+	_, err := u.tx.Exec(u.ctx, `
+		WITH b AS (SELECT * FROM jsonb_populate_record(NULL::patch, $1::jsonb)),
+		     a AS (SELECT * FROM jsonb_populate_record(NULL::patch, $2::jsonb)),
+		     l AS (SELECT * FROM jsonb_populate_record(NULL::patch, $3::jsonb))
 		UPDATE patch p SET
 			view                 = GREATEST(p.view - l.view, 0),
 			download             = GREATEST(p.download - l.download, 0),
@@ -142,7 +142,8 @@ func (u *undo) restoreSurvivor(retired json.RawMessage) error {
 			resource_update_time = CASE WHEN p.resource_update_time = a.resource_update_time THEN b.resource_update_time ELSE p.resource_update_time END,
 			vndb_id              = CASE WHEN p.vndb_id = a.vndb_id THEN b.vndb_id ELSE p.vndb_id END,
 			bangumi_id           = CASE WHEN p.bangumi_id IS NOT DISTINCT FROM a.bangumi_id THEN b.bangumi_id ELSE p.bangumi_id END
-		FROM b, a, l WHERE p.id = ?`, string(before), string(after), string(retired), u.newID).Error
+		FROM b, a, l WHERE p.id = $4`, string(before), string(after), string(retired), u.newID)
+	return err
 }
 
 // reinsertPage puts the retired page row back as it was. Its VNDB and Bangumi
@@ -169,8 +170,14 @@ func (u *undo) reinsertPage(before json.RawMessage) (bool, error) {
 			u.note("页面 %d 的 bangumi_id %d 已被其他页面占用，恢复时留空", u.oldID, int(v))
 		}
 	}
-	if uid, _ := row["user_id"].(float64); !u.userExists(int(uid)) {
-		heir := u.heir()
+	uid, _ := row["user_id"].(float64)
+	if exists, err := u.userExists(int(uid)); err != nil {
+		return false, err
+	} else if !exists {
+		heir, err := u.heir()
+		if err != nil {
+			return false, err
+		}
 		if heir == 0 {
 			u.note("页面 %d 的发布者已不在，也找不到可接手的用户，无法恢复该页", u.oldID)
 			return false, nil
@@ -189,36 +196,48 @@ func (u *undo) reinsertPage(before json.RawMessage) (bool, error) {
 // heir is the publisher of the retired page's earliest resource that still
 // exists, else the survivor's publisher: the order the user purge hands a page
 // over in.
-func (u *undo) heir() int {
-	var heir int
-	u.tx.Raw(`
-		SELECT (r.value->>'user_id')::int FROM patch_merge_record_row r
-		WHERE r.record_id = ? AND r.table_name = 'patch_resource' AND r.change = ?
-		  AND EXISTS (SELECT 1 FROM "user" WHERE id = (r.value->>'user_id')::int)
-		ORDER BY (r.value->>'created')::timestamptz, r.row_id LIMIT 1`,
-		u.report.RecordID, changeMoved).Scan(&heir)
-	if heir == 0 {
-		u.tx.Raw(`SELECT user_id FROM patch WHERE id = ?`, u.newID).Scan(&heir)
-	}
-	return heir
+func (u *undo) heir() (int, error) {
+	return u.firstOf(
+		lookup{`
+			SELECT (r.value->>'user_id')::int FROM patch_merge_record_row r
+			WHERE r.record_id = $1 AND r.table_name = 'patch_resource' AND r.change = '` + changeMoved + `'
+			  AND EXISTS (SELECT 1 FROM "user" WHERE id = (r.value->>'user_id')::int)
+			ORDER BY (r.value->>'created')::timestamptz, r.row_id LIMIT 1`, u.report.RecordID},
+		lookup{`SELECT user_id FROM patch WHERE id = $1`, u.newID},
+	)
 }
 
-func (u *undo) userExists(id int) bool {
-	if id <= 0 {
-		return false
+type lookup struct {
+	sql string
+	arg any
+}
+
+// firstOf is the first account the lookups name, or 0.
+func (u *undo) firstOf(lookups ...lookup) (int, error) {
+	for _, l := range lookups {
+		id, err := database.Value[int](u.ctx, u.tx, l.sql, l.arg)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, err
+		}
+		if id != 0 {
+			return id, nil
+		}
 	}
-	var ok bool
-	u.tx.Raw(`SELECT EXISTS (SELECT 1 FROM "user" WHERE id = ?)`, id).Scan(&ok)
-	return ok
+	return 0, nil
+}
+
+func (u *undo) userExists(id int) (bool, error) {
+	if id <= 0 {
+		return false, nil
+	}
+	return u.exists(`"user"`, int64(id))
 }
 
 func (u *undo) taken(column string, value any) (bool, error) {
 	if value == "" || value == nil {
 		return false, nil
 	}
-	var ok bool
-	err := u.tx.Raw(fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM patch WHERE %s = ?)`, column), value).Scan(&ok).Error
-	return ok, err
+	return database.Value[bool](u.ctx, u.tx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM patch WHERE %s = $1)`, column), value)
 }
 
 // insertSnapshot inserts a row from its snapshot. Only the columns both the
@@ -227,10 +246,11 @@ func (u *undo) taken(column string, value any) (bool, error) {
 func (u *undo) insertSnapshot(table string, value []byte) (bool, error) {
 	cols, ok := u.columns[table]
 	if !ok {
-		if err := u.tx.Raw(`
-			SELECT column_name FROM information_schema.columns
-			WHERE table_schema = current_schema() AND table_name = ?`, table,
-		).Scan(&cols).Error; err != nil {
+		var err error
+		cols, err = database.Column[string](u.ctx, u.tx, `
+			SELECT column_name::text FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = $1`, table)
+		if err != nil {
 			return false, err
 		}
 		u.columns[table] = cols
@@ -247,10 +267,10 @@ func (u *undo) insertSnapshot(table string, value []byte) (bool, error) {
 	}
 	slices.Sort(names)
 	list := strings.Join(names, ", ")
-	res := u.tx.Exec(fmt.Sprintf(
-		`INSERT INTO %[1]s (%[2]s) SELECT %[2]s FROM jsonb_populate_record(NULL::%[1]s, ?::jsonb) ON CONFLICT DO NOTHING`,
+	n, err := database.Exec(u.ctx, u.tx, fmt.Sprintf(
+		`INSERT INTO %[1]s (%[2]s) SELECT %[2]s FROM jsonb_populate_record(NULL::%[1]s, $1::jsonb) ON CONFLICT DO NOTHING`,
 		table, list), string(value))
-	return res.RowsAffected > 0, res.Error
+	return n > 0, err
 }
 
 // restoreChildren moves every recorded child row back by primary key and
@@ -267,8 +287,8 @@ func (u *undo) restoreChildren() error {
 }
 
 func (u *undo) restoreChild(table string, r recordRow) error {
-	var at []int
-	if err := u.tx.Raw(fmt.Sprintf(`SELECT galgame_id FROM %s WHERE id = ?`, table), r.RowID).Scan(&at).Error; err != nil {
+	at, err := database.Column[int](u.ctx, u.tx, fmt.Sprintf(`SELECT galgame_id FROM %s WHERE id = $1`, table), r.RowID)
+	if err != nil {
 		return err
 	}
 	if len(at) == 0 {
@@ -285,18 +305,16 @@ func (u *undo) restoreChild(table string, r recordRow) error {
 		u.touched[cur] = true
 	}
 
-	q := fmt.Sprintf(`UPDATE %s t SET galgame_id = ? WHERE t.id = ?`, table)
-	args := []any{u.oldID, r.RowID}
+	q := fmt.Sprintf(`UPDATE %s t SET galgame_id = $1 WHERE t.id = $2`, table)
 	if peer, ok := uniquePeer[table]; ok {
 		q += fmt.Sprintf(` AND NOT EXISTS (
-			SELECT 1 FROM %[1]s x WHERE x.galgame_id = ? AND x.%[2]s = t.%[2]s AND x.id <> t.id)`, table, peer)
-		args = append(args, u.oldID)
+			SELECT 1 FROM %[1]s x WHERE x.galgame_id = $1 AND x.%[2]s = t.%[2]s AND x.id <> t.id)`, table, peer)
 	}
-	res := u.tx.Exec(q, args...)
-	if res.Error != nil {
-		return fmt.Errorf("move %s %d back to %d: %w", table, r.RowID, u.oldID, res.Error)
+	n, err := database.Exec(u.ctx, u.tx, q, u.oldID, r.RowID)
+	if err != nil {
+		return fmt.Errorf("move %s %d back to %d: %w", table, r.RowID, u.oldID, err)
 	}
-	if res.RowsAffected == 0 {
+	if n == 0 {
 		u.report.list(&u.report.Conflicts, table, r.RowID)
 		return nil
 	}
@@ -314,9 +332,13 @@ func (u *undo) reinsertDropped(table string, r recordRow) error {
 	var owner struct {
 		UserID *int `json:"user_id"`
 	}
-	if json.Unmarshal(r.Value, &owner) == nil && owner.UserID != nil && !u.userExists(*owner.UserID) {
-		u.report.list(&u.report.DeletedSince, table, r.RowID)
-		return nil
+	if json.Unmarshal(r.Value, &owner) == nil && owner.UserID != nil {
+		if exists, err := u.userExists(*owner.UserID); err != nil {
+			return err
+		} else if !exists {
+			u.report.list(&u.report.DeletedSince, table, r.RowID)
+			return nil
+		}
 	}
 	inserted, err := u.insertSnapshot(table, r.Value)
 	if err != nil {
@@ -339,7 +361,6 @@ func (u *undo) settlePages() error {
 	for id := range u.touched {
 		pages[id] = true
 	}
-	repo := patchRepo.New(u.tx)
 	for id := range pages {
 		ok, err := u.exists("patch", int64(id))
 		if err != nil {
@@ -348,16 +369,18 @@ func (u *undo) settlePages() error {
 		if !ok {
 			continue
 		}
-		if err := Recount(u.tx, id); err != nil {
+		if err := Recount(u.ctx, u.tx, id); err != nil {
 			return fmt.Errorf("recount %d: %w", id, err)
 		}
 		if id != u.newID {
 			continue
 		}
-		var resources int
-		u.tx.Raw(`SELECT resource_count FROM patch WHERE id = ?`, id).Scan(&resources)
+		resources, err := database.Value[int](u.ctx, u.tx, `SELECT resource_count FROM patch WHERE id = $1`, id)
+		if err != nil {
+			return err
+		}
 		if resources > 0 {
-			if err := repo.MarkIndexed(id); err != nil {
+			if err := patchRepo.MarkIndexed(u.ctx, u.tx, id); err != nil {
 				return fmt.Errorf("publish %d: %w", id, err)
 			}
 		}
@@ -376,11 +399,11 @@ func (u *undo) restoreRedirects() error {
 		if err := json.Unmarshal(r.Value, &v); err != nil {
 			return fmt.Errorf("read redirect snapshot: %w", err)
 		}
-		res := u.tx.Exec(`UPDATE patch_redirect SET new_id = ? WHERE scope = ? AND old_id = ?`, u.oldID, v.Scope, v.OldID)
-		if res.Error != nil {
-			return res.Error
+		n, err := database.Exec(u.ctx, u.tx, `UPDATE patch_redirect SET new_id = $1 WHERE scope = $2 AND old_id = $3`, u.oldID, v.Scope, v.OldID)
+		if err != nil {
+			return err
 		}
-		if res.RowsAffected > 0 {
+		if n > 0 {
 			u.report.count(&u.report.MovedBack, "patch_redirect", 1)
 		}
 	}

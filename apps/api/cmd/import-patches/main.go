@@ -49,7 +49,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	db := database.NewPostgres(cfg.Database, cfg.Server.Mode)
+	ctx := context.Background()
+	db, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		slog.Error("connect to the database", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
 	galgame := galgameClient.NewWithKey(cfg.NextMoeAPI.BaseURL, cfg.NextMoeAPI.APIKey)
 
 	artCfg := cfg.Artifact
@@ -71,7 +77,6 @@ func main() {
 
 	imp := &Importer{db: db, repo: patchRepo.New(db), galgame: galgame, art: art, userID: *userID, dryRun: *dryRun, touched: map[int]struct{}{}}
 
-	ctx := context.Background()
 	counts := map[status]int{}
 	var catalogMissing, failed []fileResult
 	tally := func(phase string, r fileResult) {

@@ -7,7 +7,7 @@ import (
 )
 
 func TestOutlineKeepsASmallListingWhole(t *testing.T) {
-	l := Listing{Entries: FileEntries{{Path: "w/"}, {Path: "w/a/b/c.txt", Size: 1}}}
+	l := Listing{Entries: []FileEntry{{Path: "w/"}, {Path: "w/a/b/c.txt", Size: 1}}}
 	l.Outline()
 	if l.Truncated || len(l.Entries) != 2 {
 		t.Fatalf("outlined a small listing: %+v", l)
@@ -15,7 +15,7 @@ func TestOutlineKeepsASmallListingWhole(t *testing.T) {
 }
 
 func TestOutlineCutsBelowTheSecondLevel(t *testing.T) {
-	entries := FileEntries{
+	entries := []FileEntry{
 		{Path: "w/"},
 		{Path: "w/game.exe", Size: 100},
 		{Path: "w/empty/"},
@@ -32,7 +32,7 @@ func TestOutlineCutsBelowTheSecondLevel(t *testing.T) {
 	l := Listing{Entries: entries}
 	l.Outline()
 
-	want := FileEntries{
+	want := []FileEntry{
 		{Path: "w/"},
 		{Path: "w/game.exe", Size: 100},
 		{Path: "w/empty/"},
@@ -45,13 +45,13 @@ func TestOutlineCutsBelowTheSecondLevel(t *testing.T) {
 }
 
 func TestOutlineWithoutAWrappingFolder(t *testing.T) {
-	entries := FileEntries{{Path: "readme.txt", Size: 5}}
+	entries := []FileEntry{{Path: "readme.txt", Size: 5}}
 	for i := range outlineAbove {
 		entries = append(entries, FileEntry{Path: fmt.Sprintf("a/b/%04d", i), Size: 1})
 	}
 	l := Listing{Entries: entries}
 	l.Outline()
-	want := FileEntries{
+	want := []FileEntry{
 		{Path: "readme.txt", Size: 5},
 		{Path: "a/"},
 		{Path: "a/b/", Size: outlineAbove, Files: outlineAbove, Items: outlineAbove},

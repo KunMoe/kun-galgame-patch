@@ -59,8 +59,13 @@ func run(in io.Reader, out io.Writer, keys string, apply bool) error {
 	if config.StoreKey() == nil {
 		return envconfig.ErrStoreOff
 	}
-	store := envconfig.New(database.NewPostgres(cfg.Database, cfg.Server.Mode), config.StoreKey())
 	ctx := context.Background()
+	db, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	store := envconfig.New(db, config.StoreKey())
 	stored, err := store.All(ctx)
 	if err != nil {
 		return err

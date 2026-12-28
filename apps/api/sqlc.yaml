@@ -1,0 +1,138 @@
+# One generated package per domain, beside the queries it is generated from.
+# After changing a query or a migration run `make generate` and commit the
+# result; CI fails on a stale copy, which would still compile.
+#
+# The schema is the migrations themselves, so nothing else describes it.
+version: '2'
+
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: internal/infrastructure/cronstate/queries.sql
+    gen:
+      go: &go
+        out: internal/infrastructure/cronstate/sqlcgen
+        package: sqlcgen
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+        initialisms: [id, uid, uuid, ip, html, url]
+        overrides:
+          - { db_type: pg_catalog.int2, go_type: int }
+          - { db_type: pg_catalog.int2, nullable: true, go_type: { type: int, pointer: true } }
+          - { db_type: pg_catalog.int4, go_type: int }
+          - { db_type: pg_catalog.int4, nullable: true, go_type: { type: int, pointer: true } }
+          - { db_type: serial, go_type: int }
+          - { db_type: timestamptz, go_type: { import: time, type: Time } }
+          - { db_type: timestamptz, nullable: true, go_type: { import: time, type: Time, pointer: true } }
+          - { db_type: pg_catalog.timestamptz, go_type: { import: time, type: Time } }
+          - { db_type: pg_catalog.timestamptz, nullable: true, go_type: { import: time, type: Time, pointer: true } }
+          - { db_type: date, nullable: true, go_type: { import: time, type: Time, pointer: true } }
+          - { db_type: jsonb, go_type: { import: encoding/json, type: RawMessage } }
+          - { db_type: jsonb, nullable: true, go_type: { import: encoding/json, type: RawMessage } }
+          # 022 widened this one inside a DO block, where sqlc does not look.
+          - { column: 'user.daily_upload_size', go_type: int64 }
+          # The chat enums are created in DO blocks too.
+          - { column: 'chat_room.type', go_type: string }
+          - { column: 'chat_member.role', go_type: string }
+          - { column: 'chat_message.status', go_type: string }
+          - { column: 'patch_resource_revision.changes', go_type: { import: kun-galgame-patch-api/internal/platform/patch/model, type: ResourceChangeList } }
+          - { column: 'patch.type', go_type: { import: kun-galgame-patch-api/pkg/jsonb, type: Strings } }
+          - { column: 'patch.language', go_type: { import: kun-galgame-patch-api/pkg/jsonb, type: Strings } }
+          - { column: 'patch.platform', go_type: { import: kun-galgame-patch-api/pkg/jsonb, type: Strings } }
+          - { column: 'patch_resource.type', go_type: { import: kun-galgame-patch-api/pkg/jsonb, type: Strings } }
+          - { column: 'patch_resource.language', go_type: { import: kun-galgame-patch-api/pkg/jsonb, type: Strings } }
+          - { column: 'patch_resource.platform', go_type: { import: kun-galgame-patch-api/pkg/jsonb, type: Strings } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/setting/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/setting/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/envconfig/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/envconfig/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/message/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/message/repository/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/doc/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/doc/repository/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/history/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/history/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/permission/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/permission/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/rating/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/rating/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/auth/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/auth/repository/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/patch/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/patch/repository/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/user/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/user/repository/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/comment/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/comment/repository/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/chat/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/chat/repository/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/upload/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/upload/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/community/inbox/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/community/inbox/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/trust/enforce/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/trust/enforce/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/repack/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/repack/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/community/activitypush/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/community/activitypush/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/catalogsync/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/catalogsync/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/storelink/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/storelink/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/archive/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/archive/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/normalize/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/normalize/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/admin/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/admin/repository/sqlcgen } }
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/face/repository/queries.sql
+    gen: { go: { <<: *go, out: internal/platform/face/repository/sqlcgen } }

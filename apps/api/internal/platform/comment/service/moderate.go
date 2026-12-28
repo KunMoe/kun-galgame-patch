@@ -27,7 +27,7 @@ func (s *Service) SetPinned(ctx context.Context, postID int64, actorID int, pinn
 		return nil, err
 	}
 	if res.Changed && s.audit != nil {
-		_ = s.audit.CreateLog(actorID, action, map[string]any{
+		_ = s.audit.CreateLog(ctx, actorID, action, map[string]any{
 			"post_id": postID, "owner_id": res.Post.AuthorID, "galgame_id": surface.PatchID,
 		})
 	}
@@ -50,7 +50,7 @@ func (s *Service) Restore(ctx context.Context, postID int64, actorID int) (*Item
 		// Only moyu's own moderator delete stepped the counter down; a review
 		// removal never reached it, and adding one back for that would inflate it.
 		if before.DeleteSource == communityclient.DeletedByModerator {
-			s.repo.BumpCommentCount(surface.PatchID, 1)
+			s.repo.BumpCommentCount(ctx, surface.PatchID, 1)
 		}
 		owner := int(res.Post.AuthorID)
 		if owner != actorID {
@@ -58,10 +58,10 @@ func (s *Service) Restore(ctx context.Context, postID int64, actorID int) (*Item
 			if res.Post.Status == communityclient.PostHeld {
 				notice = "您发布的评论已被版主恢复，目前仍在审核中，暂时仅您可见。"
 			}
-			s.notifyModeratorAction(owner, notice, s.postLink(surface, postID))
+			s.notifyModeratorAction(ctx, owner, notice, s.postLink(surface, postID))
 		}
 		if s.audit != nil {
-			_ = s.audit.CreateLog(actorID, "restoreComment", map[string]any{
+			_ = s.audit.CreateLog(ctx, actorID, "restoreComment", map[string]any{
 				"post_id": postID, "owner_id": owner, "galgame_id": surface.PatchID,
 				"delete_source": before.DeleteSource,
 			})

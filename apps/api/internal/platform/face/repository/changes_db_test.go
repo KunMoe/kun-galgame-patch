@@ -1,13 +1,13 @@
 package repository
 
 import (
-	"os"
+	"context"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"slices"
 	"testing"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -20,38 +20,20 @@ const (
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 048, with `go test -count=1 -p 1`.
-func feedDB(t *testing.T) *gorm.DB {
+func feedDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT to_regclass('patch_resource_change') IS NOT NULL`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 048: %v", err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM patch WHERE id IN (?, ?)`, feedPatch, feedOther)
-		db.Exec(`DELETE FROM "user" WHERE id = ?`, feedUser)
-		db.Exec(`DELETE FROM patch_resource_change WHERE resource_id IN (?, ?)`, feedRes, feedRes2)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id IN ($1, $2)`, feedPatch, feedOther)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, feedUser)
+		testdb.Exec(t, db, `DELETE FROM patch_resource_change WHERE resource_id IN ($1, $2)`, feedRes, feedRes2)
 	}
 	clean()
 	t.Cleanup(clean)
-	mustExec(t, db, `INSERT INTO "user" (id, updated) VALUES (?, now())`, feedUser)
-	mustExec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES
-		(?, 'v-feed-1', ?, now()), (?, 'v-feed-2', ?, now())`, feedPatch, feedUser, feedOther, feedUser)
+	testdb.Exec(t, db, `INSERT INTO "user" (id, updated) VALUES ($1, now())`, feedUser)
+	testdb.Exec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES
+		($1, 'v-feed-1', $2, now()), ($3, 'v-feed-2', $4, now())`, feedPatch, feedUser, feedOther, feedUser)
 	return db
-}
-
-func mustExec(t *testing.T, db *gorm.DB, q string, args ...any) {
-	t.Helper()
-	if err := db.Exec(q, args...).Error; err != nil {
-		t.Fatalf("%s: %v", q, err)
-	}
 }
 
 // drain reads the whole feed from the start and keeps the test's own rows.
@@ -60,7 +42,7 @@ func drain(t *testing.T, r *Repository) []ChangeRow {
 	var out []ChangeRow
 	var txid, seq int64
 	for {
-		rows, err := r.ListChanges(txid, seq, 100)
+		rows, err := r.ListChanges(t.Context(), txid, seq, 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,19 +68,19 @@ func kinds(rows []ChangeRow) []string {
 
 func TestChangeFeedKinds(t *testing.T) {
 	db := feedDB(t)
-	r := New(db)
+	r := New(db, patchRepo.New(db))
 
-	mustExec(t, db, `INSERT INTO patch_resource (id, storage, artifact_uuid, user_id, galgame_id, updated)
-		VALUES (?, 's3', 'a1', ?, ?, now())`, feedRes, feedUser, feedPatch)
-	mustExec(t, db, `UPDATE patch_resource SET download = download + 1, like_count = like_count + 1 WHERE id = ?`, feedRes)
-	mustExec(t, db, `UPDATE patch_resource SET name = name, artifact_uuid = artifact_uuid WHERE id = ?`, feedRes)
-	mustExec(t, db, `UPDATE patch_resource SET type = '["ai"]' WHERE id = ?`, feedRes)
-	mustExec(t, db, `UPDATE patch_resource SET artifact_uuid = 'a2' WHERE id = ?`, feedRes)
-	mustExec(t, db, `UPDATE patch_resource SET galgame_id = ? WHERE id = ?`, feedOther, feedRes)
-	mustExec(t, db, `UPDATE patch_resource SET status = 2 WHERE id = ?`, feedRes)
-	mustExec(t, db, `UPDATE patch_resource SET name = 'edited while hidden', status = 1 WHERE id = ?`, feedRes)
-	mustExec(t, db, `UPDATE patch_resource SET status = 0 WHERE id = ?`, feedRes)
-	mustExec(t, db, `DELETE FROM patch WHERE id = ?`, feedOther)
+	testdb.Exec(t, db, `INSERT INTO patch_resource (id, storage, artifact_uuid, user_id, galgame_id, updated)
+		VALUES ($1, 's3', 'a1', $2, $3, now())`, feedRes, feedUser, feedPatch)
+	testdb.Exec(t, db, `UPDATE patch_resource SET download = download + 1, like_count = like_count + 1 WHERE id = $1`, feedRes)
+	testdb.Exec(t, db, `UPDATE patch_resource SET name = name, artifact_uuid = artifact_uuid WHERE id = $1`, feedRes)
+	testdb.Exec(t, db, `UPDATE patch_resource SET type = '["ai"]' WHERE id = $1`, feedRes)
+	testdb.Exec(t, db, `UPDATE patch_resource SET artifact_uuid = 'a2' WHERE id = $1`, feedRes)
+	testdb.Exec(t, db, `UPDATE patch_resource SET galgame_id = $1 WHERE id = $2`, feedOther, feedRes)
+	testdb.Exec(t, db, `UPDATE patch_resource SET status = 2 WHERE id = $1`, feedRes)
+	testdb.Exec(t, db, `UPDATE patch_resource SET name = 'edited while hidden', status = 1 WHERE id = $1`, feedRes)
+	testdb.Exec(t, db, `UPDATE patch_resource SET status = 0 WHERE id = $1`, feedRes)
+	testdb.Exec(t, db, `DELETE FROM patch WHERE id = $1`, feedOther)
 
 	got := drain(t, r)
 	want := []string{"created", "updated", "file_replaced", "updated", "hidden", "restored", "deleted"}
@@ -114,19 +96,22 @@ func TestChangeFeedKinds(t *testing.T) {
 // back, not be stepped past.
 func TestChangeFeedWaitsForAnOlderTransaction(t *testing.T) {
 	db := feedDB(t)
-	r := New(db)
+	r := New(db, patchRepo.New(db))
 
-	slow := db.Begin()
-	t.Cleanup(func() { slow.Rollback() })
-	mustExec(t, slow, `INSERT INTO patch_resource (id, storage, user_id, galgame_id, updated)
-		VALUES (?, 's3', ?, ?, now())`, feedRes, feedUser, feedPatch)
-	mustExec(t, db, `INSERT INTO patch_resource (id, storage, user_id, galgame_id, updated)
-		VALUES (?, 's3', ?, ?, now())`, feedRes2, feedUser, feedPatch)
+	slow, err := db.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = slow.Rollback(context.Background()) })
+	testdb.Exec(t, slow, `INSERT INTO patch_resource (id, storage, user_id, galgame_id, updated)
+		VALUES ($1, 's3', $2, $3, now())`, feedRes, feedUser, feedPatch)
+	testdb.Exec(t, db, `INSERT INTO patch_resource (id, storage, user_id, galgame_id, updated)
+		VALUES ($1, 's3', $2, $3, now())`, feedRes2, feedUser, feedPatch)
 
 	if got := drain(t, r); len(got) != 0 {
 		t.Fatalf("served %v while an older transaction was still open; its row would have been skipped", got)
 	}
-	if err := slow.Commit().Error; err != nil {
+	if err := slow.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	got := drain(t, r)

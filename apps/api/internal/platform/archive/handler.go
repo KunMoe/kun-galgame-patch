@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/archive/sqlcgen"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/artifactclient"
 	apperrors "kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
@@ -19,7 +22,7 @@ import (
 	"kun-galgame-patch-api/pkg/ziprange"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -30,13 +33,14 @@ const (
 var errArchiveRead = apperrors.New(50200, "读取文件失败，请稍后再试", http.StatusBadGateway)
 
 type Handler struct {
-	db     *gorm.DB
-	art    *artifactclient.Client
-	opener *ziprange.Opener
+	q       *sqlcgen.Queries
+	patches *patchRepo.PatchRepository
+	art     *artifactclient.Client
+	opener  *ziprange.Opener
 }
 
-func NewHandler(db *gorm.DB, art *artifactclient.Client) *Handler {
-	return &Handler{db: db, art: art, opener: ziprange.NewOpener(http.DefaultClient, 64<<20)}
+func NewHandler(db database.Conn, patches *patchRepo.PatchRepository, art *artifactclient.Client) *Handler {
+	return &Handler{q: sqlcgen.New(db), patches: patches, art: art, opener: ziprange.NewOpener(http.DefaultClient, 64<<20)}
 }
 
 func resourceID(c fiber.Ctx) (int, bool) {
@@ -48,10 +52,10 @@ func resourceID(c fiber.Ctx) (int, bool) {
 // under the reader's content limit; listFiles and findFileSource add that the
 // resource is public and hosted.
 func (h *Handler) visible(c fiber.Ctx, id int) (bool, error) {
-	var n int64
-	q := h.db.WithContext(c.Context()).Table("patch").
-		Where("patch.id = (SELECT galgame_id FROM patch_resource WHERE id = ?)", id)
-	err := utils.ScopeListablePatches(q, utils.ContentLimitForListBrowse(c)).Count(&n).Error
+	var w database.Where
+	w.And(`patch.id = (SELECT galgame_id FROM patch_resource WHERE id = ?)`, id)
+	patchRepo.WhereListable(&w, utils.ContentLimitForListBrowse(c))
+	n, err := h.patches.CountPatches(c.Context(), w)
 	return n > 0, err
 }
 
@@ -66,7 +70,7 @@ func (h *Handler) Files(c fiber.Ctx) error {
 	} else if !ok {
 		return response.Error(c, apperrors.ErrNotFound("resource not found"))
 	}
-	listing, err := listFiles(c.Context(), h.db, id)
+	listing, err := h.listFiles(c.Context(), id)
 	if err != nil {
 		slog.Error("archive files failed", "id", id, "error", err)
 		return response.Error(c, apperrors.ErrInternal(""))
@@ -93,13 +97,13 @@ func (h *Handler) FileContent(c fiber.Ctx) error {
 	} else if !ok {
 		return response.Error(c, apperrors.ErrNotFound("resource not found"))
 	}
-	src, err := findFileSource(c.Context(), h.db, id, name)
+	src, err := h.q.GetListedFile(c.Context(), sqlcgen.GetListedFileParams{ID: id, Path: name})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return response.Error(c, apperrors.ErrNotFound("文件不存在"))
+	}
 	if err != nil {
 		slog.Error("archive file source failed", "id", id, "error", err)
 		return response.Error(c, apperrors.ErrInternal(""))
-	}
-	if src == nil {
-		return response.Error(c, apperrors.ErrNotFound("文件不存在"))
 	}
 	if src.Size > kind.MaxBytes && !kind.Truncate {
 		return response.Error(c, apperrors.ErrBadRequest("文件太大，无法在线查看"))
@@ -138,7 +142,7 @@ func (h *Handler) FileContent(c fiber.Ctx) error {
 	return c.SendStream(bytes.NewReader(text), len(text))
 }
 
-func (h *Handler) open(ctx context.Context, src *fileSource, name string, limit int64) (*ziprange.Content, *apperrors.AppError) {
+func (h *Handler) open(ctx context.Context, src sqlcgen.GetListedFileRow, name string, limit int64) (*ziprange.Content, *apperrors.AppError) {
 	if h.art == nil || !h.art.Configured() {
 		return nil, apperrors.New(50300, "站内文件服务暂不可用", http.StatusServiceUnavailable)
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"unicode/utf8"
 
@@ -46,8 +47,11 @@ func (s *UserService) moemoepointBalance(ctx context.Context, userID int) int {
 	}
 	userclient.LogFailure(ctx, "moemoepoint balance unavailable; creator eligibility reads the cached one",
 		err, "user_id", userID)
-	s.db.WithContext(ctx).Table("user").Select("moemoepoint").Where("id = ?", userID).Scan(&balance)
-	return balance
+	cached, cerr := s.repo.Moemoepoint(ctx, userID)
+	if cerr != nil {
+		slog.WarnContext(ctx, "cached moemoepoint unavailable", "user_id", userID, "error", cerr)
+	}
+	return cached
 }
 
 // A catalog that cannot be read is an error, not a count of zero: counted as
@@ -57,7 +61,7 @@ func (s *UserService) creatorEligibility(ctx context.Context, userID int) (*Crea
 	if err != nil {
 		return nil, err
 	}
-	resources := s.repo.CountPublishedPatchResources(userID)
+	resources := s.repo.CountPublishedPatchResources(ctx, userID)
 	e := &CreatorEligibility{
 		MergedPRs:       mergedProposals,
 		Resources:       resources,

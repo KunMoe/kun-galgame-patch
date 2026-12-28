@@ -3,6 +3,8 @@ package normalize
 import (
 	"context"
 	"errors"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +13,7 @@ import (
 	"kun-galgame-patch-api/internal/platform/patch/repository"
 	patchService "kun-galgame-patch-api/internal/platform/patch/service"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -22,12 +24,10 @@ const (
 
 func ptr(s string) *string { return &s }
 
-func archiveComment(t *testing.T, db *gorm.DB) string {
+func archiveComment(t *testing.T, db *pgxpool.Pool) string {
 	t.Helper()
 	var out string
-	if err := db.Raw(`SELECT archive_comment FROM patch_resource WHERE id = ?`, testResource).Scan(&out).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &out, `SELECT archive_comment FROM patch_resource WHERE id = $1`, testResource)
 	return out
 }
 
@@ -36,13 +36,11 @@ type jobRow struct {
 	SourceComment  *string
 }
 
-func jobOf(t *testing.T, db *gorm.DB, source string) jobRow {
+func jobOf(t *testing.T, db *pgxpool.Pool, source string) jobRow {
 	t.Helper()
 	var out jobRow
-	if err := db.Raw(`SELECT source_password, source_comment FROM patch_resource_normalize WHERE source_artifact_uuid = ?`,
-		source).Scan(&out).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &out, `SELECT source_password, source_comment FROM patch_resource_normalize WHERE source_artifact_uuid = $1`,
+		source)
 	return out
 }
 
@@ -59,9 +57,7 @@ func TestClaimOffersEarlierPasswordsAndTheNote(t *testing.T) {
 		`INSERT INTO patch_resource_normalize (source_artifact_uuid, resource_id, state, source_password, created_at)
 			VALUES ('00000000-0000-4000-8000-0000000000b4', 1499999902, 'failed', 'old', now() - interval '4 days')`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
 
 	jobs := claimOurs(t, svc)
@@ -88,7 +84,7 @@ func TestCompleteRecordsTheOpeningPasswordAndComment(t *testing.T) {
 	for _, hasArchives := range []bool{false, true} {
 		db := normalizeDB(t)
 		svc := New(db, artifacts(t), owners{allow: true})
-		db.Exec(`UPDATE patch_resource SET password = '' WHERE id = ?`, testResource)
+		testdb.Exec(t, db, `UPDATE patch_resource SET password = '' WHERE id = $1`, testResource)
 		claimOurs(t, svc)
 
 		req := complete(productUUID, srcUUID, hasArchives)
@@ -149,9 +145,7 @@ func TestCommentBackfill(t *testing.T) {
 		`INSERT INTO patch_resource_normalize (source_artifact_uuid, resource_id, state)
 			VALUES ('` + olderSrcUUID + `', 1499999902, 'done')`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
 
 	items, next, err := svc.CommentSources(ctx, 1, "")
@@ -185,7 +179,7 @@ func TestCommentBackfill(t *testing.T) {
 	}
 
 	// The author replaced the product: the source's comment is not the file's.
-	db.Exec(`UPDATE patch_resource SET artifact_uuid = ?, archive_comment = '' WHERE id = ?`, newSrcUUID, testResource)
+	testdb.Exec(t, db, `UPDATE patch_resource SET artifact_uuid = $1, archive_comment = '' WHERE id = $2`, newSrcUUID, testResource)
 	if err := svc.RecordComment(ctx, testResource, CommentRequest{SourceArtifactUUID: srcUUID, ArchiveComment: comment}); err != nil {
 		t.Fatal(err)
 	}
@@ -221,16 +215,16 @@ func TestCommentOnAFailedFileShowsOnTheResource(t *testing.T) {
 func TestAPasswordFixRequeuesAWrongPasswordFailure(t *testing.T) {
 	db := normalizeDB(t)
 	svc := New(db, artifacts(t), owners{allow: true})
-	patches := patchService.New(repository.New(db), nil, db, nil, nil, nil, nil, nil, nil)
+	patches := patchService.New(repository.New(db), nil, messageRepo.New(db), nil, nil, nil, nil, nil, nil)
 	ctx := context.Background()
 	edit := func(password string) {
 		t.Helper()
-		var cur model.PatchResource
-		if err := db.First(&cur, testResource).Error; err != nil {
+		cur, err := repository.New(db).GetResource(ctx, testResource)
+		if err != nil {
 			t.Fatal(err)
 		}
 		cur.Password = password
-		if _, err := patches.UpdateResource(ctx, testResource, testUser, &cur, "", 0, false); err != nil {
+		if _, err := patches.UpdateResource(ctx, testResource, testUser, cur, "", 0, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -244,7 +238,7 @@ func TestAPasswordFixRequeuesAWrongPasswordFailure(t *testing.T) {
 		t.Fatalf("a failure other than wrong_password was requeued: %+v", jobs)
 	}
 
-	db.Exec(`UPDATE patch_resource_normalize SET code = 'wrong_password' WHERE source_artifact_uuid = ?`, srcUUID)
+	testdb.Exec(t, db, `UPDATE patch_resource_normalize SET code = 'wrong_password' WHERE source_artifact_uuid = $1`, srcUUID)
 	edit("fixed")
 	if jobs := claimOurs(t, svc); len(jobs) != 0 {
 		t.Fatalf("an edit that kept the password requeued the file: %+v", jobs)
@@ -258,14 +252,14 @@ func TestAPasswordFixRequeuesAWrongPasswordFailure(t *testing.T) {
 
 func TestAnEditKeepingTheFileKeepsTheComment(t *testing.T) {
 	db := normalizeDB(t)
-	patches := patchService.New(repository.New(db), nil, db, nil, nil, nil, nil, nil, nil)
-	db.Exec(`UPDATE patch_resource SET archive_comment = ? WHERE id = ?`, comment, testResource)
-	var cur model.PatchResource
-	if err := db.First(&cur, testResource).Error; err != nil {
+	patches := patchService.New(repository.New(db), nil, messageRepo.New(db), nil, nil, nil, nil, nil, nil)
+	testdb.Exec(t, db, `UPDATE patch_resource SET archive_comment = $1 WHERE id = $2`, comment, testResource)
+	cur, err := repository.New(db).GetResource(t.Context(), testResource)
+	if err != nil {
 		t.Fatal(err)
 	}
 	cur.Name = "renamed"
-	if _, err := patches.UpdateResource(context.Background(), testResource, testUser, &cur, "", 0, false); err != nil {
+	if _, err := patches.UpdateResource(context.Background(), testResource, testUser, cur, "", 0, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := archiveComment(t, db); got != comment {
@@ -295,15 +289,13 @@ func TestAWrongPasswordTellsTheAuthorOnce(t *testing.T) {
 	messages := func() []string {
 		t.Helper()
 		var out []string
-		if err := db.Raw(`SELECT content FROM user_message WHERE recipient_id = ? AND link = '/resource/1499999902'`,
-			testUser).Scan(&out).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Read(t, db, &out, `SELECT content FROM user_message WHERE recipient_id = $1 AND link = '/resource/1499999902'`,
+			testUser)
 		return out
 	}
-	t.Cleanup(func() { db.Exec(`DELETE FROM user_message WHERE recipient_id = ?`, testUser) })
-	db.Exec(`DELETE FROM user_message WHERE recipient_id = ?`, testUser)
-	db.Exec(`UPDATE patch_resource SET password = '', name = '汉化补丁' WHERE id = ?`, testResource)
+	t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM user_message WHERE recipient_id = $1`, testUser) })
+	testdb.Exec(t, db, `DELETE FROM user_message WHERE recipient_id = $1`, testUser)
+	testdb.Exec(t, db, `UPDATE patch_resource SET password = '', name = '汉化补丁' WHERE id = $1`, testResource)
 
 	claimOurs(t, svc)
 	if err := svc.Fail(ctx, testResource, FailRequest{SourceArtifactUUID: srcUUID, Code: "wrong_password"}); err != nil {
@@ -318,7 +310,7 @@ func TestAWrongPasswordTellsTheAuthorOnce(t *testing.T) {
 	}
 
 	resources := []model.PatchResource{{Storage: "s3", ArtifactUUID: srcUUID}, {Storage: "s3", ArtifactUUID: newSrcUUID}}
-	if err := repository.New(db).MarkAwaitingPassword(resources); err != nil {
+	if err := repository.New(db).MarkAwaitingPassword(ctx, resources); err != nil {
 		t.Fatal(err)
 	}
 	if !resources[0].AwaitingPassword || resources[1].AwaitingPassword {
@@ -329,13 +321,13 @@ func TestAWrongPasswordTellsTheAuthorOnce(t *testing.T) {
 func TestOtherFailuresDoNotNotify(t *testing.T) {
 	db := normalizeDB(t)
 	svc := New(db, artifacts(t), owners{allow: true})
-	t.Cleanup(func() { db.Exec(`DELETE FROM user_message WHERE recipient_id = ?`, testUser) })
+	t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM user_message WHERE recipient_id = $1`, testUser) })
 	claimOurs(t, svc)
 	if err := svc.Fail(context.Background(), testResource, FailRequest{SourceArtifactUUID: srcUUID, Code: "too_large"}); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	db.Raw(`SELECT count(*) FROM user_message WHERE recipient_id = ?`, testUser).Scan(&n)
+	testdb.Read(t, db, &n, `SELECT count(*) FROM user_message WHERE recipient_id = $1`, testUser)
 	if n != 0 {
 		t.Fatalf("%d messages for a non-password failure", n)
 	}

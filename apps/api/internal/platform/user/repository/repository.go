@@ -1,160 +1,130 @@
 package repository
 
 import (
+	"context"
 	"log/slog"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	authModel "kun-galgame-patch-api/internal/platform/auth/model"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"gorm.io/gorm"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
+	"kun-galgame-patch-api/internal/platform/user/repository/sqlcgen"
 )
 
 type UserRepository struct {
-	db *gorm.DB
+	q       *sqlcgen.Queries
+	patches *patchRepo.PatchRepository
 }
 
-func New(db *gorm.DB) *UserRepository {
-	return &UserRepository{db: db}
+func New(db database.Conn, patches *patchRepo.PatchRepository) *UserRepository {
+	return &UserRepository{q: sqlcgen.New(db), patches: patches}
 }
 
-func (r *UserRepository) FindByID(id int) (*authModel.User, error) {
-	var user authModel.User
-	err := r.db.First(&user, id).Error
-	return &user, err
+func (r *UserRepository) FindByID(ctx context.Context, id int) (*authModel.User, error) {
+	row, err := r.q.GetUser(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	user := authModel.User(row)
+	return &user, nil
 }
 
-func (r *UserRepository) Exists(id int) (bool, error) {
-	var n int64
-	err := r.db.Model(&authModel.User{}).Where("id = ?", id).Count(&n).Error
+func (r *UserRepository) Exists(ctx context.Context, id int) (bool, error) {
+	return r.q.UserExists(ctx, id)
+}
+
+func (r *UserRepository) Moemoepoint(ctx context.Context, id int) (int, error) {
+	return r.q.GetMoemoepoint(ctx, id)
+}
+
+// CheckIn reports whether this was the day's first check-in.
+func (r *UserRepository) CheckIn(ctx context.Context, userID int) (bool, error) {
+	n, err := r.q.CheckIn(ctx, userID)
 	return n > 0, err
 }
 
-func countOrLog(q *gorm.DB, what string, userID int) int64 {
-	var count int64
-	if err := q.Count(&count).Error; err != nil {
+func (r *UserRepository) CountUserPatches(ctx context.Context, userID int) int64 {
+	var w database.Where
+	w.And(`patch.user_id = ?`, userID)
+	w.And(patchRepo.LivePage)
+	n, err := r.patches.CountPatches(ctx, w)
+	return countOrLog(n, err, "patches", userID)
+}
+
+func (r *UserRepository) CountUserResources(ctx context.Context, userID int) int64 {
+	n, err := r.patches.CountResources(ctx, whereResourcesOf(userID))
+	return countOrLog(n, err, "resources", userID)
+}
+
+func (r *UserRepository) CountPublishedPatchResources(ctx context.Context, userID int) int64 {
+	var w database.Where
+	w.And(`patch_resource.user_id = ? AND patch_resource.status = 0`, userID)
+	w.And(patchRepo.LiveResource)
+	n, err := r.patches.CountResources(ctx, w)
+	return countOrLog(n, err, "published_resources", userID)
+}
+
+func countOrLog(n int64, err error, what string, userID int) int64 {
+	if err != nil {
 		slog.Warn("user profile count failed", "what", what, "user_id", userID, "error", err)
 	}
-	return count
+	return n
 }
 
-func (r *UserRepository) CountUserPatches(userID int) int64 {
-	return countOrLog(r.db.Model(&patchModel.Patch{}).Where("user_id = ?", userID).Where(utils.LiveWorkPage("patch")), "patches", userID)
+func (r *UserRepository) GetUserPatches(ctx context.Context, userID, offset, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
+	var w database.Where
+	w.And(`patch.user_id = ?`, userID)
+	whereOnShelf(&w, includeEmpty, contentLimit)
+	return r.patches.PagePatches(ctx, w, patchRepo.PatchesNewest, offset, limit)
 }
 
-func (r *UserRepository) CountUserResources(userID int) int64 {
-	return countOrLog(r.db.Model(&patchModel.PatchResource{}).Where("user_id = ? AND status <> 2", userID).
-		Where(utils.LiveWorkResource("patch_resource")), "resources", userID)
+func (r *UserRepository) GetUserResources(ctx context.Context, userID, offset, limit int) ([]patchModel.PatchResource, int64, error) {
+	return r.patches.PageResources(ctx, whereResourcesOf(userID), patchRepo.ResourcesNewest, offset, limit)
 }
 
-func (r *UserRepository) GetUserPatches(userID, offset, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
-	var patches []patchModel.Patch
-	var total int64
-	base := r.db.Model(&patchModel.Patch{}).Where("user_id = ?", userID)
-	if !includeEmpty {
-		base = base.Where("resource_count > 0")
-	}
-	base = utils.ScopeListablePatches(base, contentLimit)
-	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	err := base.Session(&gorm.Session{}).Order("created DESC, id DESC").Offset(offset).Limit(limit).Find(&patches).Error
-	return patches, total, err
+func (r *UserRepository) GetUserContributions(ctx context.Context, userID, offset, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
+	var w database.Where
+	w.And(`patch.id IN (SELECT galgame_id FROM user_patch_contribute_relation WHERE user_id = ?)`, userID)
+	whereOnShelf(&w, includeEmpty, contentLimit)
+	return r.patches.PagePatches(ctx, w, patchRepo.PatchesNewest, offset, limit)
 }
 
-func (r *UserRepository) GetUserResources(userID, offset, limit int) ([]patchModel.PatchResource, int64, error) {
-	var resources []patchModel.PatchResource
-	var total int64
-	base := r.db.Model(&patchModel.PatchResource{}).Where("user_id = ? AND status <> 2", userID).
-		Where(utils.LiveWorkResource("patch_resource"))
-	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	err := base.Session(&gorm.Session{}).Order("created DESC, id DESC").Offset(offset).Limit(limit).Find(&resources).Error
-	return resources, total, err
-}
-
-// GetUserFavoritesByIDs is the old GetUserFavorites with its subquery replaced
-// by an id list. Favourites are catalog folder memberships since the cutover,
-// so the set arrives over HTTP; everything after that — the empty-patch
-// filter, the content-limit scope, the ordering and the paging — is the query
-// this site always ran, and is left alone.
-// A folder item names a catalog work and a page id IS that number since
-// migration 037, so this narrows the shelf to the games that have a page here
-// rather than translating between two id spaces.
-func (r *UserRepository) ExistingPatchIDs(ids []int) (map[int]bool, error) {
-	out := make(map[int]bool, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
-	var found []int
-	if err := r.db.Table("patch").Where("id IN ?", ids).Pluck("id", &found).Error; err != nil {
-		return nil, err
-	}
-	for _, id := range found {
-		out[id] = true
-	}
-	return out, nil
-}
-
-func (r *UserRepository) GetUserFavoritesByIDs(patchIDs []int, offset, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
+// GetUserFavoritesByIDs draws a shelf from an id list: favourites are catalog
+// folder memberships, so the set arrives over HTTP.
+func (r *UserRepository) GetUserFavoritesByIDs(ctx context.Context, patchIDs []int, offset, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
 	if len(patchIDs) == 0 {
 		return []patchModel.Patch{}, 0, nil
 	}
-	var patches []patchModel.Patch
-	var total int64
-	base := r.favoritesScope(patchIDs, includeEmpty, contentLimit)
-	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	err := base.Session(&gorm.Session{}).Order("created DESC, id DESC").Offset(offset).Limit(limit).Find(&patches).Error
-	return patches, total, err
+	return r.patches.PagePatches(ctx, whereFavorites(patchIDs, includeEmpty, contentLimit), patchRepo.PatchesNewest, offset, limit)
 }
 
 // CountUserFavoritesByIDs is the profile header's number, taken off the very
-// builder the tab's page is taken off. Counted any other way the header and
+// conditions the tab's page is taken off. Counted any other way the header and
 // the list disagree the moment the reader's NSFW gate hides a row.
-func (r *UserRepository) CountUserFavoritesByIDs(patchIDs []int, includeEmpty bool, contentLimit string) (int64, error) {
+func (r *UserRepository) CountUserFavoritesByIDs(ctx context.Context, patchIDs []int, includeEmpty bool, contentLimit string) (int64, error) {
 	if len(patchIDs) == 0 {
 		return 0, nil
 	}
-	var total int64
-	err := r.favoritesScope(patchIDs, includeEmpty, contentLimit).Count(&total).Error
-	return total, err
+	return r.patches.CountPatches(ctx, whereFavorites(patchIDs, includeEmpty, contentLimit))
 }
 
-func (r *UserRepository) favoritesScope(patchIDs []int, includeEmpty bool, contentLimit string) *gorm.DB {
-	base := r.db.Model(&patchModel.Patch{}).Where("id IN ?", patchIDs)
+func whereFavorites(patchIDs []int, includeEmpty bool, contentLimit string) database.Where {
+	var w database.Where
+	w.And(`patch.id = ANY(?::int[])`, patchIDs)
+	whereOnShelf(&w, includeEmpty, contentLimit)
+	return w
+}
+
+func whereOnShelf(w *database.Where, includeEmpty bool, contentLimit string) {
 	if !includeEmpty {
-		base = base.Where("resource_count > 0")
+		w.And(`patch.resource_count > 0`)
 	}
-	return utils.ScopeListablePatches(base, contentLimit)
+	patchRepo.WhereListable(w, contentLimit)
 }
 
-func (r *UserRepository) GetUserContributions(userID, offset, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
-	var patches []patchModel.Patch
-	var total int64
-	subQuery := r.db.Table("user_patch_contribute_relation").Where("user_id = ?", userID).Select("galgame_id")
-	base := r.db.Model(&patchModel.Patch{}).Where("id IN (?)", subQuery)
-	if !includeEmpty {
-		base = base.Where("resource_count > 0")
-	}
-	base = utils.ScopeListablePatches(base, contentLimit)
-	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	err := base.Session(&gorm.Session{}).Order("created DESC, id DESC").Offset(offset).Limit(limit).Find(&patches).Error
-	return patches, total, err
-}
-
-func (r *UserRepository) CheckIn(userID int) (int64, error) {
-	res := r.db.Model(&authModel.User{}).
-		Where("id = ? AND daily_check_in = 0", userID).
-		Update("daily_check_in", 1)
-	return res.RowsAffected, res.Error
-}
-
-func (r *UserRepository) CountPublishedPatchResources(userID int) int64 {
-	return countOrLog(r.db.Model(&patchModel.PatchResource{}).Where("user_id = ? AND status = 0", userID).
-		Where(utils.LiveWorkResource("patch_resource")), "published_resources", userID)
+func whereResourcesOf(userID int) database.Where {
+	var w database.Where
+	w.And(`patch_resource.user_id = ? AND patch_resource.status <> 2`, userID)
+	w.And(patchRepo.LiveResource)
+	return w
 }
