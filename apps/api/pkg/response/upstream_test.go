@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,24 +12,17 @@ import (
 
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/upstream"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-func answer(t *testing.T, err error, msg string) (*http.Response, response.Response) {
+func answer(t *testing.T, err error, msg string) (*http.Response, response.Envelope[any]) {
 	t.Helper()
-	app := fiber.New()
-	app.Get("/x", func(c fiber.Ctx) error { return response.Upstream(c, err, msg) })
-	res, rerr := app.Test(httptest.NewRequest(http.MethodGet, "/x", nil))
-	if rerr != nil {
-		t.Fatal(rerr)
+	rec := httptest.NewRecorder()
+	response.Write(rec, response.Upstream(t.Context(), err, msg))
+	var body response.Envelope[any]
+	if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil {
+		t.Fatalf("body %q: %v", rec.Body, jerr)
 	}
-	raw, _ := io.ReadAll(res.Body)
-	var body response.Response
-	if jerr := json.Unmarshal(raw, &body); jerr != nil {
-		t.Fatalf("body %q: %v", raw, jerr)
-	}
-	return res, body
+	return rec.Result(), body
 }
 
 func TestUpstreamAnswers(t *testing.T) {
