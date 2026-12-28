@@ -10,10 +10,11 @@ import (
 	"time"
 
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
+	"kun-galgame-patch-api/internal/platform/permission/sqlcgen"
 	"kun-galgame-patch-api/pkg/perm"
 	"kun-galgame-patch-api/pkg/userclient"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var (
@@ -89,16 +90,16 @@ type Service struct {
 	users *userclient.Client
 }
 
-func New(db *gorm.DB, users *userclient.Client) *Service {
-	return &Service{store: &store{db: db}, users: users}
+func New(pool *pgxpool.Pool, users *userclient.Client) *Service {
+	return &Service{store: newStore(pool), users: users}
 }
 
 func (s *Service) Load(ctx context.Context) error {
-	roles, err := s.store.roleOverrides(ctx, s.store.db)
+	roles, err := roleOverrides(ctx, s.store.q)
 	if err != nil {
 		return err
 	}
-	users, err := s.store.userOverrides(ctx, s.store.db, 0)
+	users, err := userOverrides(ctx, s.store.q, 0)
 	if err != nil {
 		return err
 	}
@@ -132,11 +133,11 @@ func (s *Service) reload(ctx context.Context) {
 }
 
 func (s *Service) Matrix(ctx context.Context, caller Caller) (Matrix, error) {
-	stored, err := s.store.roleOverrides(ctx, s.store.db)
+	stored, err := roleOverrides(ctx, s.store.q)
 	if err != nil {
 		return Matrix{}, err
 	}
-	version, err := s.store.roleVersion(ctx, s.store.db)
+	version, err := s.store.q.RoleVersion(ctx)
 	if err != nil {
 		return Matrix{}, err
 	}
@@ -160,15 +161,15 @@ func (s *Service) Matrix(ctx context.Context, caller Caller) (Matrix, error) {
 }
 
 func (s *Service) ApplyRoles(ctx context.Context, caller Caller, version int, reason string, changes []RoleChange) (Matrix, error) {
-	err := s.store.lockedTx(ctx, func(tx *gorm.DB) error {
-		current, err := s.store.roleVersion(ctx, tx)
+	err := s.store.lockedTx(ctx, func(q *sqlcgen.Queries) error {
+		current, err := q.RoleVersion(ctx)
 		if err != nil {
 			return err
 		}
 		if current != version {
 			return ErrStale
 		}
-		stored, err := s.store.roleOverrides(ctx, tx)
+		stored, err := roleOverrides(ctx, q)
 		if err != nil {
 			return err
 		}
@@ -181,7 +182,7 @@ func (s *Service) ApplyRoles(ctx context.Context, caller Caller, version int, re
 			if slices.Equal(after, perm.Canonical(stored[ch.Role])) {
 				continue
 			}
-			if err := replaceRole(tx, caller.ID, reason, ch.Role, stored[ch.Role], after); err != nil {
+			if err := replaceRole(ctx, q, caller.ID, reason, ch.Role, stored[ch.Role], after); err != nil {
 				return err
 			}
 			written++
@@ -294,11 +295,11 @@ func (s *Service) User(ctx context.Context, caller Caller, uid int) (UserView, e
 	if err != nil {
 		return UserView{}, err
 	}
-	stored, err := s.store.userOverrides(ctx, s.store.db, uid)
+	stored, err := userOverrides(ctx, s.store.q, uid)
 	if err != nil {
 		return UserView{}, err
 	}
-	version, err := s.store.userVersion(ctx, s.store.db, uid)
+	version, err := s.store.q.UserVersion(ctx, uid)
 	if err != nil {
 		return UserView{}, err
 	}
@@ -329,15 +330,15 @@ func (s *Service) ReplaceUser(ctx context.Context, caller Caller, uid, version i
 	}
 	after := perm.Canonical(overrides)
 	var newVersion int
-	err = s.store.lockedTx(ctx, func(tx *gorm.DB) error {
-		current, err := s.store.userVersion(ctx, tx, uid)
+	err = s.store.lockedTx(ctx, func(q *sqlcgen.Queries) error {
+		current, err := q.UserVersion(ctx, uid)
 		if err != nil {
 			return err
 		}
 		if current != version {
 			return ErrStale
 		}
-		stored, err := s.store.userOverrides(ctx, tx, uid)
+		stored, err := userOverrides(ctx, q, uid)
 		if err != nil {
 			return err
 		}
@@ -351,10 +352,10 @@ func (s *Service) ReplaceUser(ctx context.Context, caller Caller, uid, version i
 		if slices.Equal(after, perm.Canonical(stored[uid])) {
 			return &ValidationError{Violations: []string{"没有需要保存的调整"}}
 		}
-		if err := replaceUser(tx, caller.ID, reason, uid, stored[uid], after); err != nil {
+		if err := replaceUser(ctx, q, caller.ID, reason, uid, stored[uid], after); err != nil {
 			return err
 		}
-		newVersion, err = s.store.userVersion(ctx, tx, uid)
+		newVersion, err = q.UserVersion(ctx, uid)
 		return err
 	})
 	if err != nil {
@@ -365,7 +366,7 @@ func (s *Service) ReplaceUser(ctx context.Context, caller Caller, uid, version i
 }
 
 func (s *Service) Overridden(ctx context.Context) ([]OverriddenUser, error) {
-	stored, err := s.store.userOverrides(ctx, s.store.db, 0)
+	stored, err := userOverrides(ctx, s.store.q, 0)
 	if err != nil {
 		return nil, err
 	}
