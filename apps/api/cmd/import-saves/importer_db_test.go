@@ -3,10 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"slices"
 	"testing"
 	"time"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 

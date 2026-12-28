@@ -1,4 +1,4 @@
-package utils
+package filter
 
 import (
 	"errors"

@@ -3,9 +3,6 @@ package catalogsync
 import (
 	"context"
 	"fmt"
-	"kun-galgame-patch-api/internal/infrastructure/database"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
-	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,10 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
+
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/upstream"
-	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -101,7 +102,7 @@ func TestDeletedWorkIsHiddenUntilRestored(t *testing.T) {
 	})
 
 	t.Run("lists leave the page out under every gate", func(t *testing.T) {
-		for _, cl := range []string{utils.ContentLimitSFW, utils.ContentLimitNSFW, utils.ContentLimitAll, ""} {
+		for _, cl := range []string{filter.SFW, filter.NSFW, filter.All, ""} {
 			var w database.Where
 			patchRepo.WhereListable(&w, cl)
 			w.And(`id BETWEEN ? AND ?`, deletedPage, livePage)
