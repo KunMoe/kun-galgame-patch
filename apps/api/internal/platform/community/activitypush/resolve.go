@@ -6,11 +6,10 @@ import (
 	"strconv"
 	"time"
 
+	"kun-galgame-patch-api/internal/platform/community/activitypush/sqlcgen"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/communityclient"
-
-	"gorm.io/gorm"
 )
 
 type Catalog interface {
@@ -18,17 +17,12 @@ type Catalog interface {
 }
 
 type resolver struct {
-	db      *gorm.DB
+	q       *sqlcgen.Queries
 	catalog Catalog
 	origin  string
 }
 
-type revisionRow struct {
-	ResourceID int
-	ActorID    int
-	Changes    patchModel.ResourceChangeList
-	CreatedAt  time.Time
-}
+type revisionRow = sqlcgen.ListEditsRow
 
 // resolve reads the current state of each key: the item to push, or nil when
 // the content is not public now. A key that does not parse is left out.
@@ -93,16 +87,15 @@ func (r *resolver) resources(ctx context.Context, ids []int) (map[int]patchModel
 	if len(ids) == 0 {
 		return out, nil
 	}
-	var rows []patchModel.PatchResource
-	err := r.db.WithContext(ctx).
-		Select("id", "name", "size", "type", "language", "platform", "status", "user_id", "galgame_id", "created").
-		Where("id IN ?", slices.Compact(slices.Sorted(slices.Values(ids)))).
-		Find(&rows).Error
+	rows, err := r.q.ListPushedResources(ctx, slices.Compact(slices.Sorted(slices.Values(ids))))
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		out[row.ID] = row
+		out[row.ID] = patchModel.PatchResource{
+			ID: row.ID, Name: row.Name, Size: row.Size, Type: row.Type, Language: row.Language, Platform: row.Platform,
+			Status: row.Status, UserID: row.UserID, GalgameID: row.GalgameID, Created: row.Created,
+		}
 	}
 	return out, nil
 }
@@ -147,12 +140,7 @@ func (r *resolver) revisions(ctx context.Context, resourceIDs []int) (map[string
 	if len(resourceIDs) == 0 {
 		return out, nil
 	}
-	var rows []revisionRow
-	err := r.db.WithContext(ctx).Model(&patchModel.PatchResourceRevision{}).
-		Select("resource_id", "actor_id", "changes", "created_at").
-		Where("resource_id IN ? AND actor_id > 0 AND action = ?", slices.Compact(slices.Sorted(slices.Values(resourceIDs))), "updated").
-		Order("created_at").
-		Find(&rows).Error
+	rows, err := r.q.ListEdits(ctx, slices.Compact(slices.Sorted(slices.Values(resourceIDs))))
 	if err != nil {
 		return nil, err
 	}

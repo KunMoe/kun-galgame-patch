@@ -3,8 +3,8 @@ package activitypush
 import (
 	"context"
 	"errors"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 	"testing"
@@ -14,66 +14,44 @@ import (
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/upstream"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 045 (`go run ./cmd/migrate -yes`), with `go test -count=1 -p 1`. The queues and
 // the ledgers are emptied per test, so the database must be a throwaway one.
-func testDB(t *testing.T) *gorm.DB {
+func testDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT to_regclass('anchor_presentation_queue') IS NOT NULL`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 045 (go run ./cmd/migrate -yes): %v", err)
-	}
+	db := testdb.Open(t)
 	reset := func() {
-		db.Exec(`DELETE FROM patch_resource_revision WHERE resource_id IN (SELECT id FROM patch_resource WHERE galgame_id BETWEEN 990000 AND 990099)`)
-		db.Exec(`DELETE FROM patch_resource WHERE galgame_id BETWEEN 990000 AND 990099`)
-		db.Exec(`DELETE FROM patch WHERE id BETWEEN 990000 AND 990099`)
-		db.Exec(`DELETE FROM activity_push_queue`)
-		db.Exec(`DELETE FROM activity_push_sent`)
-		db.Exec(`DELETE FROM anchor_presentation_queue`)
-		db.Exec(`DELETE FROM anchor_presentation_sent`)
+		testdb.Exec(t, db, `DELETE FROM patch_resource_revision WHERE resource_id IN (SELECT id FROM patch_resource WHERE galgame_id BETWEEN 990000 AND 990099)`)
+		testdb.Exec(t, db, `DELETE FROM patch_resource WHERE galgame_id BETWEEN 990000 AND 990099`)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id BETWEEN 990000 AND 990099`)
+		testdb.Exec(t, db, `DELETE FROM activity_push_queue`)
+		testdb.Exec(t, db, `DELETE FROM activity_push_sent`)
+		testdb.Exec(t, db, `DELETE FROM anchor_presentation_queue`)
+		testdb.Exec(t, db, `DELETE FROM anchor_presentation_sent`)
 	}
 	reset()
 	t.Cleanup(reset)
 	for _, uid := range []int{990001, 990002} {
-		if err := db.Exec(`INSERT INTO "user" (id, updated) VALUES (?, now()) ON CONFLICT DO NOTHING`, uid).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, `INSERT INTO "user" (id, updated) VALUES ($1, now()) ON CONFLICT DO NOTHING`, uid)
 	}
 	return db
 }
 
-func addPatch(t *testing.T, db *gorm.DB, id int) {
+func addPatch(t *testing.T, db *pgxpool.Pool, id int) {
 	t.Helper()
-	if err := db.Exec(`INSERT INTO patch (id, vndb_id, user_id, updated) VALUES (?, ?, 990001, now())`,
-		id, "test-"+time.Now().Format("150405.000000")).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES ($1, $2, 990001, now())`,
+		id, "test-"+time.Now().Format("150405.000000"))
 }
 
-func addResource(t *testing.T, db *gorm.DB, patchID int, name string) int {
+func addResource(t *testing.T, db *pgxpool.Pool, patchID int, name string) int {
 	t.Helper()
-	var id int
-	err := db.Raw(`
+	return testdb.Get[int](t, db, `
 		INSERT INTO patch_resource (storage, name, size, type, language, platform, user_id, galgame_id, updated)
-		VALUES ('user', ?, '1.2GB', '["manual"]', '["zh-Hans"]', '["windows"]', 990001, ?, now())
-		RETURNING id`, name, patchID).Scan(&id).Error
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
+		VALUES ('user', $1, '1.2GB', '["manual"]', '["zh-Hans"]', '["windows"]', 990001, $2, now())
+		RETURNING id`, name, patchID)
 }
 
 type fakeCatalog struct {
@@ -212,17 +190,15 @@ func (f *fakeCommunity) sentItems() []communityclient.ActivityItem {
 	return out
 }
 
-func newTestPusher(db *gorm.DB, com *fakeCommunity, cat *fakeCatalog) *Pusher {
+func newTestPusher(db *pgxpool.Pool, com *fakeCommunity, cat *fakeCatalog) *Pusher {
 	return New(db, com, cat, "https://www.moyu.moe")
 }
 
 // queued maps each queued key to its backfill flag.
-func queued(t *testing.T, db *gorm.DB) map[string]bool {
+func queued(t *testing.T, db *pgxpool.Pool) map[string]bool {
 	t.Helper()
 	var rows []claim
-	if err := db.Raw(`SELECT key, backfill FROM activity_push_queue`).Scan(&rows).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &rows, `SELECT key, backfill FROM activity_push_queue`)
 	out := map[string]bool{}
 	for _, r := range rows {
 		out[r.Key] = r.Backfill
@@ -275,7 +251,7 @@ func TestInsertPushesThePublishWithNotify(t *testing.T) {
 	if len(queued(t, db)) != 0 {
 		t.Errorf("queue = %v", queued(t, db))
 	}
-	sent, _ := store{db: db}.sent(context.Background(), []string{it.Key})
+	sent, _ := newStore(db).sent(context.Background(), []string{it.Key})
 	if s := sent[it.Key]; s.ActorID != 990001 || s.Revision != it.Revision || s.Removed {
 		t.Errorf("ledger = %+v", s)
 	}
@@ -288,9 +264,7 @@ func TestHiddenBeforeItsFirstPushSendsNothingAndItsRestoreNotifies(t *testing.T)
 	db := testDB(t)
 	addPatch(t, db, 990011)
 	rid := addResource(t, db, 990011, "")
-	if err := db.Exec(`UPDATE patch_resource SET status = 2 WHERE id = ?`, rid).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET status = 2 WHERE id = $1`, rid)
 
 	com := &fakeCommunity{}
 	p := newTestPusher(db, com, &fakeCatalog{})
@@ -302,9 +276,7 @@ func TestHiddenBeforeItsFirstPushSendsNothingAndItsRestoreNotifies(t *testing.T)
 		t.Fatalf("queue = %v", queued(t, db))
 	}
 
-	if err := db.Exec(`UPDATE patch_resource SET status = 0 WHERE id = ?`, rid).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET status = 0 WHERE id = $1`, rid)
 	drain(t, p)
 	items := com.sentItems()
 	if len(items) != 1 || items[0].Removed || !items[0].Notify {
@@ -349,9 +321,7 @@ func TestDeletingAPushedResourceTombstonesIt(t *testing.T) {
 	p := newTestPusher(db, com, &fakeCatalog{})
 	drain(t, p)
 
-	if err := db.Exec(`DELETE FROM patch_resource WHERE id = ?`, rid).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `DELETE FROM patch_resource WHERE id = $1`, rid)
 	drain(t, p)
 	items := com.sentItems()
 	if len(items) != 2 {
@@ -364,7 +334,7 @@ func TestDeletingAPushedResourceTombstonesIt(t *testing.T) {
 	}
 
 	// Already a tombstone: nothing more to say about it.
-	if err := (store{db: db}).enqueueBackfill(context.Background(), []string{resourceKey(rid)}); err != nil {
+	if err := newStore(db).enqueueBackfill(context.Background(), []string{resourceKey(rid)}); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, p)
@@ -383,9 +353,7 @@ func TestAWorkCatalogNoLongerRendersTombstonesItsResources(t *testing.T) {
 	drain(t, p)
 
 	cat.gone = map[int]bool{990014: true}
-	if err := db.Exec(`UPDATE patch SET published = NOT published WHERE id = 990014`).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch SET published = NOT published WHERE id = 990014`)
 	if _, ok := queued(t, db)[resourceKey(rid)]; !ok {
 		t.Fatalf("unpublishing the page enqueued %v", queued(t, db))
 	}
@@ -403,7 +371,7 @@ func TestAChangeDuringTheTickKeepsTheQueueRow(t *testing.T) {
 	com := &fakeCommunity{}
 	com.during = func() {
 		com.during = nil
-		if err := db.Exec(`UPDATE patch_resource SET name = 'after' WHERE id = ?`, rid).Error; err != nil {
+		if _, err := db.Exec(context.Background(), `UPDATE patch_resource SET name = 'after' WHERE id = $1`, rid); err != nil {
 			t.Error(err)
 		}
 	}
@@ -437,9 +405,7 @@ func TestAWorkShownAfterItsFirstResourceStillNotifies(t *testing.T) {
 	}
 
 	cat.gone = nil
-	if err := db.Exec(`UPDATE patch SET published = true WHERE id = 990019`).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch SET published = true WHERE id = 990019`)
 	drain(t, p)
 	items := com.sentItems()
 	if len(items) != 1 || items[0].Key != resourceKey(rid) || !items[0].Notify {
@@ -452,12 +418,8 @@ func TestABackfillRowNeverNotifiesUntilALiveChangeClearsIt(t *testing.T) {
 	addPatch(t, db, 990020)
 	old := addResource(t, db, 990020, "old")
 	edited := addResource(t, db, 990020, "edited")
-	if err := db.Exec(`UPDATE activity_push_queue SET backfill = true`).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`UPDATE patch_resource SET name = 'renamed' WHERE id = ?`, edited).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE activity_push_queue SET backfill = true`)
+	testdb.Exec(t, db, `UPDATE patch_resource SET name = 'renamed' WHERE id = $1`, edited)
 	if q := queued(t, db); !q[resourceKey(old)] || q[resourceKey(edited)] {
 		t.Fatalf("queue = %v", q)
 	}
@@ -505,10 +467,8 @@ func TestEditsFoldPerEditorAndBeijingDay(t *testing.T) {
 	late := time.Date(2026, 9, 25, 16, 30, 0, 0, time.UTC)
 	for i, at := range []time.Time{late, late.Add(time.Hour), late.Add(-time.Hour)} {
 		label := []string{"资源名称", "备注", "语言"}[i]
-		if err := db.Exec(`INSERT INTO patch_resource_revision (resource_id, changes, actor_id, actor_role, created_at)
-			VALUES (?, ?::jsonb, 990002, 1, ?)`, rid, `[{"field":"x","label":"`+label+`"},{"field":"download","label":"下载文件 / 链接 / 提取码 / 密码"}]`, at).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, `INSERT INTO patch_resource_revision (resource_id, changes, actor_id, actor_role, created_at)
+			VALUES ($1, $2::jsonb, 990002, 1, $3)`, rid, `[{"field":"x","label":"`+label+`"},{"field":"download","label":"下载文件 / 链接 / 提取码 / 密码"}]`, at)
 	}
 	q := queued(t, db)
 	day26 := editKey(rid, 990002, late)
@@ -570,7 +530,7 @@ func TestReconcileRepairsDriftAndTombstonesWhatIsGone(t *testing.T) {
 	if !q[orphan.Key] || !q[resourceKey(live)] {
 		t.Errorf("reconcile queued a live row: %v", q)
 	}
-	if sent, _ := (store{db: db}).sent(context.Background(), []string{own.Key}); len(sent) != 0 {
+	if sent, _ := newStore(db).sent(context.Background(), []string{own.Key}); len(sent) != 0 {
 		t.Errorf("community's own row reached the ledger: %+v", sent)
 	}
 

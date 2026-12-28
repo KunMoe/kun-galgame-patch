@@ -1,136 +1,116 @@
 package repository
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/platform/comment/model"
+	"kun-galgame-patch-api/internal/platform/comment/repository/sqlcgen"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 type Repository struct {
-	db *gorm.DB
+	q       *sqlcgen.Queries
+	patches *patchRepo.PatchRepository
 }
 
-func New(db *gorm.DB) *Repository { return &Repository{db: db} }
-
-func (r *Repository) DB() *gorm.DB { return r.db }
+func New(db database.Conn, patches *patchRepo.PatchRepository) *Repository {
+	return &Repository{q: sqlcgen.New(db), patches: patches}
+}
 
 // FindMapByLegacyID resolves a pre-cutover comment id. A miss is not an error:
 // links to comments posted after the cutover already carry a post id.
-func (r *Repository) FindMapByLegacyID(legacyID int) (*model.PatchCommentCommunityMap, error) {
-	var row model.PatchCommentCommunityMap
-	err := r.db.Where("old_comment_id = ?", legacyID).First(&row).Error
-	if err == gorm.ErrRecordNotFound {
+func (r *Repository) FindMapByLegacyID(ctx context.Context, legacyID int) (*model.PatchCommentCommunityMap, error) {
+	row, err := r.q.GetLegacyComment(ctx, legacyID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &row, nil
+	m := model.PatchCommentCommunityMap(row)
+	return &m, nil
+}
+
+func (r *Repository) MapByLegacyIDs(ctx context.Context, ids []int) map[int]model.PatchCommentCommunityMap {
+	out := make(map[int]model.PatchCommentCommunityMap, len(ids))
+	if len(ids) == 0 {
+		return out
+	}
+	rows, err := r.q.ListLegacyComments(ctx, ids)
+	if err != nil {
+		slog.Warn("comment: legacy map lookup failed (best-effort)", "error", err)
+	}
+	for _, row := range rows {
+		out[row.OldCommentID] = model.PatchCommentCommunityMap(row)
+	}
+	return out
 }
 
 // Bookkeeping the comment walls still own on moyu's own side. patch.comment_count
 // is a cached display counter: nothing can recompute it from SQL any more, so
 // the write path is the only thing that keeps it true.
 
-func (r *Repository) BumpCommentCount(patchID, delta int) {
+func (r *Repository) BumpCommentCount(ctx context.Context, patchID, delta int) {
 	if patchID <= 0 || delta == 0 {
 		return
 	}
-	expr := "comment_count + ?"
-	if delta < 0 {
-		expr = "GREATEST(comment_count + ?, 0)"
-	}
-	if err := r.db.Table("patch").Where("id = ?", patchID).
-		Update("comment_count", gorm.Expr(expr, delta)).Error; err != nil {
+	if err := r.patches.AddCommentCount(ctx, patchID, delta); err != nil {
 		slog.Warn("comment: comment_count adjust failed (best-effort)",
 			"patch_id", patchID, "delta", delta, "error", err)
 	}
 }
 
-func (r *Repository) EnsureContributor(userID, patchID int) {
+func (r *Repository) EnsureContributor(ctx context.Context, userID, patchID int) {
 	if userID <= 0 || patchID <= 0 {
 		return
 	}
-	result := r.db.Exec(`
-		INSERT INTO user_patch_contribute_relation (user_id, galgame_id, created, updated)
-		VALUES (?, ?, now(), now())
-		ON CONFLICT DO NOTHING`, userID, patchID)
-	if result.Error != nil {
+	if err := r.patches.EnsureContributor(ctx, userID, patchID); err != nil {
 		slog.Warn("comment: contributor upsert failed (best-effort)",
-			"patch_id", patchID, "user_id", userID, "error", result.Error)
-		return
-	}
-	if result.RowsAffected > 0 {
-		r.db.Table("patch").Where("id = ?", patchID).
-			Update("contribute_count", gorm.Expr("contribute_count + 1"))
+			"patch_id", patchID, "user_id", userID, "error", err)
 	}
 }
 
-func (r *Repository) PatchOwner(patchID int) int {
-	var uid int
-	r.db.Table("patch").Select("user_id").Where("id = ?", patchID).Scan(&uid)
+// PatchOwner is 0 for a page this site has no row for.
+func (r *Repository) PatchOwner(ctx context.Context, patchID int) int {
+	uid, err := r.q.GetPatchOwner(ctx, patchID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		slog.Warn("comment: page owner lookup failed", "patch_id", patchID, "error", err)
+	}
 	return uid
 }
 
 // ResourceRef is what a resource comment wall needs to know about its resource:
 // who published it (the notification recipient) and which game it hangs off.
 type ResourceRef struct {
-	OwnerID   int `gorm:"column:user_id"`
-	GalgameID int `gorm:"column:galgame_id"`
-	Status    int `gorm:"column:status"`
+	OwnerID   int
+	GalgameID int
+	Status    int
 }
 
-func (r *Repository) ResourceRef(resourceID int) (*ResourceRef, error) {
-	var row ResourceRef
-	res := r.db.Table("patch_resource").
-		Select("user_id, galgame_id, status").
-		Where("id = ?", resourceID).Limit(1).Find(&row)
-	if res.Error != nil {
-		return nil, res.Error
+// ResourceRef answers pgx.ErrNoRows for a resource that is gone.
+func (r *Repository) ResourceRef(ctx context.Context, resourceID int) (*ResourceRef, error) {
+	row, err := r.q.GetResourceRef(ctx, resourceID)
+	if err != nil {
+		return nil, err
 	}
-	if res.RowsAffected == 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	return &row, nil
+	return &ResourceRef{OwnerID: row.UserID, GalgameID: row.GalgameID, Status: row.Status}, nil
 }
 
 // ResourcePatchIDs answers a whole page of resource walls at once. A feed can
 // carry fifty of them, and the resolver used to ask for each one on its own.
-func (r *Repository) ResourcePatchIDs(resourceIDs []int) (map[int]int, error) {
+func (r *Repository) ResourcePatchIDs(ctx context.Context, resourceIDs []int) (map[int]int, error) {
 	out := make(map[int]int, len(resourceIDs))
 	if len(resourceIDs) == 0 {
 		return out, nil
 	}
-	var rows []struct {
-		ID        int `gorm:"column:id"`
-		GalgameID int `gorm:"column:galgame_id"`
-	}
-	if err := r.db.Table("patch_resource").
-		Select("id, galgame_id").
-		Where("id IN ?", resourceIDs).
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
+	rows, err := r.q.ListResourcePatches(ctx, resourceIDs)
 	for _, row := range rows {
 		out[row.ID] = row.GalgameID
 	}
-	return out, nil
-}
-
-func (r *Repository) MapByLegacyIDs(ids []int) map[int]model.PatchCommentCommunityMap {
-	out := make(map[int]model.PatchCommentCommunityMap, len(ids))
-	if len(ids) == 0 {
-		return out
-	}
-	var rows []model.PatchCommentCommunityMap
-	if err := r.db.Where("old_comment_id IN ?", ids).Find(&rows).Error; err != nil {
-		slog.Warn("comment: legacy map lookup failed (best-effort)", "error", err)
-		return out
-	}
-	for _, row := range rows {
-		out[row.OldCommentID] = row
-	}
-	return out
+	return out, err
 }
