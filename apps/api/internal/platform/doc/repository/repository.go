@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strings"
 
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/platform/doc/model"
@@ -80,10 +81,12 @@ func found(row sqlcgen.Doc, err error) (*model.Doc, error) {
 	return &d, nil
 }
 
+// docFromRow trims banner_image_hash: the column is char(64), so a document
+// without a banner reads back as 64 spaces, which a client takes for a hash.
 func docFromRow(d sqlcgen.Doc) model.Doc {
 	return model.Doc{
 		ID: d.ID, Slug: d.Slug, Category: d.Category, Title: d.Title, Banner: d.Banner,
-		BannerImageHash: d.BannerImageHash, Description: d.Description, Date: d.Date, AuthorUID: d.AuthorUID,
+		BannerImageHash: strings.TrimRight(d.BannerImageHash, " "), Description: d.Description, Date: d.Date, AuthorUID: d.AuthorUID,
 		AuthorName: d.AuthorName, AuthorAvatar: d.AuthorAvatar, AuthorHomepage: d.AuthorHomepage, Pin: d.Pin,
 		Content: d.Content, Status: d.Status, View: d.View, UserID: d.UserID,
 		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
