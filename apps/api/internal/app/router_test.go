@@ -21,7 +21,7 @@ import (
 // enough for every request that must be answered before one is reached.
 func bare() http.Handler {
 	return newHandler(config.CORSConfig{AllowOrigins: "https://www.moyu.moe"}, middleware.NewGuard(nil, config.OAuthConfig{}),
-		domains{bot: &botLane{key: "secret"}}, faceHandler.New(nil), im.NewRelay(""))
+		domains{bot: &botLane{key: "secret"}}, faceHandler.New(nil), im.NewRelay(""), &middleware.Traffic{})
 }
 
 func TestRefusals(t *testing.T) {

@@ -108,7 +108,7 @@ func (d domains) register(r httpapi.Router) {
 	}
 }
 
-func newHandler(cors config.CORSConfig, guard *middleware.Guard, api domains, public *faceHandler.Handler, chat *im.Relay) http.Handler {
+func newHandler(cors config.CORSConfig, guard *middleware.Guard, api domains, public *faceHandler.Handler, chat *im.Relay, traffic *middleware.Traffic) http.Handler {
 	mux := httpapi.NewMux(refuse, httpapi.Literals...)
 	api.register(httpapi.New(mux, guard))
 	mux.Handle(httpapi.Prefix+"/im/{path...}", guard.UserHTTP(http.HandlerFunc(chat.Forward)))
@@ -121,9 +121,9 @@ func newHandler(cors config.CORSConfig, guard *middleware.Guard, api domains, pu
 	// forwards the public prefix unrewritten, so it is mounted verbatim.
 	public.Mount(mux)
 
-	return middleware.Request(middleware.Recover(func(w http.ResponseWriter, r *http.Request) {
+	return traffic.Wrap(middleware.Request(middleware.Recover(func(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusInternalServerError)
-	})(corsByPath(cors, mux)))
+	})(corsByPath(cors, mux))))
 }
 
 const hikariPath = httpapi.Prefix + "/hikari"

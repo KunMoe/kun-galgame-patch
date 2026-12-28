@@ -91,7 +91,10 @@ func refusal(ctx context.Context, status int, msg string, errs ...error) *errors
 	if len(details) == 0 {
 		details = append(details, msg)
 	}
-	return errors.ErrBadRequest(strings.Join(details, "; "))
+	refused := errors.ErrBadRequest(strings.Join(details, "; "))
+	req := reqinfo.From(ctx)
+	slog.Info("input refused", "method", req.Method, "path", req.Path, "detail", refused.Message)
+	return refused
 }
 
 func describe(err error) string {
