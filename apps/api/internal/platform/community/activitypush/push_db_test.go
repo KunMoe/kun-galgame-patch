@@ -3,12 +3,13 @@ package activitypush
 import (
 	"context"
 	"errors"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"net/http"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/communityclient"
