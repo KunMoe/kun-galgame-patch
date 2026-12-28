@@ -94,7 +94,7 @@ func (h *AdminHandler) GetResources(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
-	resources, total, err := h.service.GetResources(req.Search, req.Page, req.Limit)
+	resources, total, err := h.service.GetResources(c.Context(), req.Search, req.Page, req.Limit)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -115,7 +115,7 @@ func (h *AdminHandler) UpdateResource(c fiber.Ctx) error {
 	}
 
 	admin := middleware.MustGetUser(c)
-	if err := h.service.UpdateResource(id, req.Note, admin.ID); err != nil {
+	if err := h.service.UpdateResource(c.Context(), id, req.Note, admin.ID); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 	return response.OKMessage(c, "Resource updated")
@@ -137,7 +137,7 @@ func (h *AdminHandler) DeleteResource(c fiber.Ctx) error {
 	}
 
 	admin := middleware.MustGetUser(c)
-	if err := h.service.DeleteResource(id, admin.ID, reason); err != nil {
+	if err := h.service.DeleteResource(c.Context(), id, admin.ID, reason); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 	return response.OKMessage(c, "Resource deleted")
@@ -183,7 +183,7 @@ func (h *AdminHandler) GetGalgame(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
-	patches, total, err := h.service.GetAllPatches(req.Search, req.Page, req.Limit)
+	patches, total, err := h.service.GetAllPatches(c.Context(), req.Search, req.Page, req.Limit)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -192,7 +192,7 @@ func (h *AdminHandler) GetGalgame(c fiber.Ctx) error {
 }
 
 func (h *AdminHandler) GetCreatorOnly(c fiber.Ctx) error {
-	return response.OK(c, map[string]bool{"enabled": h.service.GetSetting(settingService.KeyCreatorOnly)})
+	return response.OK(c, map[string]bool{"enabled": h.service.GetSetting(c.Context(), settingService.KeyCreatorOnly)})
 }
 
 func (h *AdminHandler) SetCreatorOnly(c fiber.Ctx) error {
@@ -200,14 +200,14 @@ func (h *AdminHandler) SetCreatorOnly(c fiber.Ctx) error {
 	if err := utils.ParseAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	if err := h.service.SetSetting(settingService.KeyCreatorOnly, req.Enabled, middleware.MustGetUser(c).ID); err != nil {
+	if err := h.service.SetSetting(c.Context(), settingService.KeyCreatorOnly, req.Enabled, middleware.MustGetUser(c).ID); err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
 	return response.OKMessage(c, "Setting updated")
 }
 
 func (h *AdminHandler) GetDlsiteSetting(c fiber.Ctx) error {
-	return response.OK(c, h.service.GetDlsiteSetting())
+	return response.OK(c, h.service.GetDlsiteSetting(c.Context()))
 }
 
 func (h *AdminHandler) SetDlsiteSetting(c fiber.Ctx) error {
@@ -222,10 +222,10 @@ func (h *AdminHandler) SetDlsiteSetting(c fiber.Ctx) error {
 	if req.CouponURL != "" && !isHTTPSLink(req.CouponURL) {
 		return response.Error(c, errors.ErrBadRequest("优惠券页必须是 https 链接"))
 	}
-	if err := h.service.SetDlsiteSetting(req, middleware.MustGetUser(c).ID); err != nil {
+	if err := h.service.SetDlsiteSetting(c.Context(), req, middleware.MustGetUser(c).ID); err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
-	return response.OK(c, h.service.GetDlsiteSetting())
+	return response.OK(c, h.service.GetDlsiteSetting(c.Context()))
 }
 
 func isHTTPSLink(s string) bool {
@@ -237,11 +237,19 @@ func (h *AdminHandler) GetStats(c fiber.Ctx) error {
 	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	return response.OK(c, h.service.GetStats(req.Days))
+	stats, err := h.service.GetStats(c.Context(), req.Days)
+	if err != nil {
+		return response.Error(c, errors.ErrInternal(""))
+	}
+	return response.OK(c, stats)
 }
 
 func (h *AdminHandler) GetStatsSum(c fiber.Ctx) error {
-	return response.OK(c, h.service.GetStatsSum())
+	stats, err := h.service.GetStatsSum(c.Context())
+	if err != nil {
+		return response.Error(c, errors.ErrInternal(""))
+	}
+	return response.OK(c, stats)
 }
 
 func (h *AdminHandler) GetResourceFileHistory(c fiber.Ctx) error {
@@ -253,7 +261,7 @@ func (h *AdminHandler) GetResourceFileHistory(c fiber.Ctx) error {
 	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	items, total, err := h.service.GetResourceFileHistory(resourceID, req.Page, req.Limit)
+	items, total, err := h.service.GetResourceFileHistory(c.Context(), resourceID, req.Page, req.Limit)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -266,7 +274,7 @@ func (h *AdminHandler) GetLogs(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
-	logs, total, err := h.service.GetLogs(req.Page, req.Limit)
+	logs, total, err := h.service.GetLogs(c.Context(), req.Page, req.Limit)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -281,7 +289,7 @@ func (h *AdminHandler) GetMergeRecords(c fiber.Ctx) error {
 	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	items, total, err := h.service.ListMergeRecords(req.Page, req.Limit, c.Query("issues") == "true")
+	items, total, err := h.service.ListMergeRecords(c.Context(), req.Page, req.Limit, c.Query("issues") == "true")
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -309,7 +317,7 @@ func (h *AdminHandler) GetOrphanPatches(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
-	candidateIDs, err := h.service.GetOrphanCandidateIDs()
+	candidateIDs, err := h.service.GetOrphanCandidateIDs(c.Context())
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -325,11 +333,11 @@ func (h *AdminHandler) GetOrphanPatches(c fiber.Ctx) error {
 		}
 	}
 
-	items, total, err := h.service.GetOrphanPatches(req.Page, req.Limit, existing)
+	items, total, err := h.service.GetOrphanPatches(c.Context(), req.Page, req.Limit, existing)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
-	pending, badVndb, cErr := h.service.CountOrphanPatches(existing)
+	pending, badVndb, cErr := h.service.CountOrphanPatches(c.Context(), existing)
 	if cErr != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}

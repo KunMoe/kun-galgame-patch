@@ -43,28 +43,28 @@ func New(repo *repository.AdminRepository, rdb *redis.Client, setting *settingSe
 	return &AdminService{repo: repo, rdb: rdb, setting: setting, patch: patch, galgame: galgame, comments: comments, community: community}
 }
 
-func (s *AdminService) GetResources(search string, page, limit int) ([]patchModel.PatchResource, int64, error) {
-	resources, total, err := s.repo.GetResources(search, (page-1)*limit, limit)
+func (s *AdminService) GetResources(ctx context.Context, search string, page, limit int) ([]patchModel.PatchResource, int64, error) {
+	resources, total, err := s.repo.GetResources(ctx, search, (page-1)*limit, limit)
 	if err == nil {
 		patchModel.RenderResourceNotes(resources)
 	}
 	return resources, total, err
 }
 
-func (s *AdminService) UpdateResource(resourceID int, note string, adminUID int) error {
-	if err := s.repo.UpdateResource(resourceID, note); err != nil {
+func (s *AdminService) UpdateResource(ctx context.Context, resourceID int, note string, adminUID int) error {
+	if err := s.repo.UpdateResource(ctx, resourceID, note); err != nil {
 		return err
 	}
-	s.repo.CreateLog(adminUID, "updateResource", map[string]any{"resource_id": resourceID})
+	s.repo.CreateLog(ctx, adminUID, "updateResource", map[string]any{"resource_id": resourceID})
 	return nil
 }
 
-func (s *AdminService) DeleteResource(resourceID, adminUID int, reason string) error {
-	return s.patch.DeleteResource(resourceID, adminUID, true, reason)
+func (s *AdminService) DeleteResource(ctx context.Context, resourceID, adminUID int, reason string) error {
+	return s.patch.DeleteResource(ctx, resourceID, adminUID, true, reason)
 }
 
 func (s *AdminService) PurgeUserPreview(ctx context.Context, userID int, includeOwnedPatches bool, token string) (*dto.UserPurgePreview, error) {
-	c, err := s.repo.PurgePreview(userID, includeOwnedPatches)
+	c, err := s.repo.PurgePreview(ctx, userID, includeOwnedPatches)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func (s *AdminService) PurgeUser(ctx context.Context, userID int, purgeOwnedPatc
 		return nil, errors.ErrBadRequest("不能清除自己的账号")
 	}
 
-	uuids, uErr := s.repo.CollectUserArtifactUUIDs(userID, purgeOwnedPatches)
+	uuids, uErr := s.repo.CollectUserArtifactUUIDs(ctx, userID, purgeOwnedPatches)
 	if uErr != nil {
 		slog.Warn("PurgeUser: failed to enumerate artifact_uuids for cleanup", "user_id", userID, "error", uErr)
 		uuids = nil
@@ -162,7 +162,7 @@ func (s *AdminService) PurgeUser(ctx context.Context, userID int, purgeOwnedPatc
 	}
 
 	res := &dto.UserPurgeResult{UserID: userID, CommentsPurged: commentsPurged}
-	handedOver, err := s.repo.PurgeUser(userID, purgeOwnedPatches, adminUID)
+	handedOver, err := s.repo.PurgeUser(ctx, userID, purgeOwnedPatches, adminUID)
 	if err != nil {
 		slog.Error("PurgeUser: local purge failed after the community purge", "user_id", userID, "error", err)
 		res.Warning = "评论已清除，但本地数据清除失败，请重新执行清除"
@@ -185,7 +185,7 @@ func (s *AdminService) PurgeUser(ctx context.Context, userID int, purgeOwnedPatc
 		}
 	}
 
-	s.repo.CreateLog(adminUID, "purgeUser", map[string]any{
+	s.repo.CreateLog(ctx, adminUID, "purgeUser", map[string]any{
 		"target_user_id":      userID,
 		"purge_owned_patches": purgeOwnedPatches,
 		"sessions_revoked":    res.SessionsRevoked,
@@ -197,11 +197,11 @@ func (s *AdminService) PurgeUser(ctx context.Context, userID int, purgeOwnedPatc
 // PurgeDeletedAccount erases an account deleted at NextMoe. It leaves comments
 // alone: community purges the author on every tenant itself.
 func (s *AdminService) PurgeDeletedAccount(ctx context.Context, userID int) error {
-	uuids, err := s.repo.CollectUserArtifactUUIDs(userID, false)
+	uuids, err := s.repo.CollectUserArtifactUUIDs(ctx, userID, false)
 	if err != nil {
 		return err
 	}
-	handedOver, err := s.repo.PurgeUser(userID, false, 0)
+	handedOver, err := s.repo.PurgeUser(ctx, userID, false, 0)
 	if err != nil {
 		return err
 	}
@@ -220,54 +220,51 @@ func (s *AdminService) PurgeDeletedAccount(ctx context.Context, userID int) erro
 	return nil
 }
 
-func (s *AdminService) GetAllPatches(search string, page, limit int) ([]patchModel.Patch, int64, error) {
-	return s.repo.GetAllPatches(search, (page-1)*limit, limit)
+func (s *AdminService) GetAllPatches(ctx context.Context, search string, page, limit int) ([]patchModel.Patch, int64, error) {
+	return s.repo.GetAllPatches(ctx, search, (page-1)*limit, limit)
 }
 
-func (s *AdminService) LookupPatchesByIDs(ids []int) ([]patchModel.Patch, error) {
-	return s.repo.LookupPatchesByIDs(ids)
+func (s *AdminService) GetSetting(ctx context.Context, key string) bool {
+	return s.setting.GetBool(ctx, key)
 }
 
-func (s *AdminService) GetSetting(key string) bool {
-	return s.setting.GetBool(key)
+func (s *AdminService) SetSetting(ctx context.Context, key string, enabled bool, adminUID int) error {
+	return s.setting.SetBool(ctx, key, enabled, adminUID)
 }
 
-func (s *AdminService) SetSetting(key string, enabled bool, adminUID int) error {
-	return s.setting.SetBool(key, enabled, adminUID)
-}
-
-func (s *AdminService) GetDlsiteSetting() dto.AdminDlsiteSetting {
+func (s *AdminService) GetDlsiteSetting(ctx context.Context) dto.AdminDlsiteSetting {
 	return dto.AdminDlsiteSetting{
-		LinkTemplate: s.setting.GetString(settingService.KeyDlsiteLinkTemplate),
-		CouponURL:    s.setting.GetString(settingService.KeyDlsiteCouponURL),
+		LinkTemplate: s.setting.GetString(ctx, settingService.KeyDlsiteLinkTemplate),
+		CouponURL:    s.setting.GetString(ctx, settingService.KeyDlsiteCouponURL),
 	}
 }
 
-func (s *AdminService) SetDlsiteSetting(in dto.AdminDlsiteSetting, adminUID int) error {
-	if err := s.setting.SetString(settingService.KeyDlsiteLinkTemplate, in.LinkTemplate, adminUID); err != nil {
+func (s *AdminService) SetDlsiteSetting(ctx context.Context, in dto.AdminDlsiteSetting, adminUID int) error {
+	if err := s.setting.SetString(ctx, settingService.KeyDlsiteLinkTemplate, in.LinkTemplate, adminUID); err != nil {
 		return err
 	}
-	return s.setting.SetString(settingService.KeyDlsiteCouponURL, in.CouponURL, adminUID)
+	return s.setting.SetString(ctx, settingService.KeyDlsiteCouponURL, in.CouponURL, adminUID)
 }
 
-func (s *AdminService) GetStats(days int) *dto.AdminStatsResponse {
-	since := time.Now().AddDate(0, 0, -days)
-	newUser, newActive, newGalgame, newResource := s.repo.GetStats(since)
+func (s *AdminService) GetStats(ctx context.Context, days int) (*dto.AdminStatsResponse, error) {
+	n, err := s.repo.GetStats(ctx, time.Now().AddDate(0, 0, -days))
+	if err != nil {
+		return nil, err
+	}
 	return &dto.AdminStatsResponse{
-		NewUser:          newUser,
-		NewActiveUser:    newActive,
-		NewGalgame:       newGalgame,
-		NewPatchResource: newResource,
-	}
+		NewUser:          n.NewUsers,
+		NewActiveUser:    n.ActiveUsers,
+		NewGalgame:       n.NewPatches,
+		NewPatchResource: n.NewResources,
+	}, nil
 }
 
-func (s *AdminService) GetStatsSum() *dto.AdminStatsSumResponse {
-	u, g, r := s.repo.GetStatsSum()
-	return &dto.AdminStatsSumResponse{
-		UserCount:          u,
-		GalgameCount:       g,
-		PatchResourceCount: r,
+func (s *AdminService) GetStatsSum(ctx context.Context) (*dto.AdminStatsSumResponse, error) {
+	n, err := s.repo.GetStatsSum(ctx)
+	if err != nil {
+		return nil, err
 	}
+	return &dto.AdminStatsSumResponse{UserCount: n.Users, GalgameCount: n.Patches, PatchResourceCount: n.Resources}, nil
 }
 
 func (s *AdminService) RetryMergeUndo(ctx context.Context, recordID int64) (*patchMerge.UndoReport, error) {
@@ -278,31 +275,36 @@ func (s *AdminService) RetryMergeUndo(ctx context.Context, recordID int64) (*pat
 		v, _ := s.galgame.V2().VndbIDOf(ctx, int64(id))
 		return v
 	}
-	return s.repo.RetryMergeUndo(recordID, vndbOf)
+	return s.repo.RetryMergeUndo(ctx, recordID, vndbOf)
 }
 
-func (s *AdminService) ListMergeRecords(page, limit int, issuesOnly bool) ([]repository.MergeRecord, int64, error) {
-	return s.repo.ListMergeRecords((page-1)*limit, limit, issuesOnly)
+func (s *AdminService) ListMergeRecords(ctx context.Context, page, limit int, issuesOnly bool) ([]repository.MergeRecord, int64, error) {
+	return s.repo.ListMergeRecords(ctx, (page-1)*limit, limit, issuesOnly)
 }
 
-func (s *AdminService) GetLogs(page, limit int) ([]adminModel.AdminLog, int64, error) {
-	return s.repo.GetLogs((page-1)*limit, limit)
+func (s *AdminService) GetLogs(ctx context.Context, page, limit int) ([]adminModel.AdminLog, int64, error) {
+	return s.repo.GetLogs(ctx, (page-1)*limit, limit)
 }
 
-func (s *AdminService) GetResourceFileHistory(
+func (s *AdminService) GetResourceFileHistory(ctx context.Context,
 	resourceID, page, limit int,
 ) ([]patchModel.PatchResourceFileHistory, int64, error) {
-	return s.repo.GetResourceFileHistory(resourceID, (page-1)*limit, limit)
+	return s.repo.GetResourceFileHistory(ctx, resourceID, (page-1)*limit, limit)
 }
 
-func (s *AdminService) GetOrphanCandidateIDs() ([]int, error) {
-	return s.repo.GetOrphanCandidateIDs()
+func (s *AdminService) GetOrphanCandidateIDs(ctx context.Context) ([]int, error) {
+	return s.repo.GetOrphanCandidateIDs(ctx)
 }
 
-func (s *AdminService) GetOrphanPatches(page, limit int, excludeIDs []int) ([]patchModel.Patch, int64, error) {
-	return s.repo.GetOrphanPatches((page-1)*limit, limit, excludeIDs)
+func (s *AdminService) GetOrphanPatches(ctx context.Context, page, limit int, excludeIDs []int) ([]patchModel.Patch, int64, error) {
+	return s.repo.GetOrphanPatches(ctx, (page-1)*limit, limit, excludeIDs)
 }
 
-func (s *AdminService) CountOrphanPatches(excludeIDs []int) (pending, badVndb int64, err error) {
-	return s.repo.CountOrphanPatches(excludeIDs)
+func (s *AdminService) CountOrphanPatches(ctx context.Context, excludeIDs []int) (pending, badVndb int64, err error) {
+	return s.repo.CountOrphanPatches(ctx, excludeIDs)
+}
+
+// ListPatches is what the summary builder reads this site's rows through.
+func (s *AdminService) ListPatches(ctx context.Context, ids []int) ([]patchModel.Patch, error) {
+	return s.patch.GetPatchesByIDs(ctx, ids)
 }

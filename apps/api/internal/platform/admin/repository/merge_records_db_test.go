@@ -3,29 +3,26 @@ package repository
 import (
 	"encoding/json"
 	"fmt"
-	"os"
+	"github.com/jackc/pgx/v5"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	"kun-galgame-patch-api/internal/platform/admin/repository/sqlcgen"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"testing"
 	"time"
 
 	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 052, with `go test -count=1 -p 1`.
 func TestMergeRecordsListTheUndosThatLeftSomethingBehind(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
+	db := testdb.Open(t)
+	clean := func() {
+		db.Exec(t.Context(), `DELETE FROM patch_merge_record WHERE old_id BETWEEN 1499999961 AND 1499999963`)
 	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clean := func() { db.Exec(`DELETE FROM patch_merge_record WHERE old_id BETWEEN 1499999961 AND 1499999963`) }
 	clean()
 	t.Cleanup(clean)
 	for _, q := range []string{
@@ -35,17 +32,15 @@ func TestMergeRecordsListTheUndosThatLeftSomethingBehind(t *testing.T) {
 		`INSERT INTO patch_merge_record (old_id, new_id, action, undone_at, undo_report)
 			VALUES (1499999963, 1, 'renumber', now(), '{"record_id":0,"action":"renumber","conflicts":{"patch_link":[5]}}')`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
-	repo := New(db)
+	repo := New(db, patchRepo.New(db))
 
-	all, total, err := repo.ListMergeRecords(0, 100, false)
+	all, total, err := repo.ListMergeRecords(t.Context(), 0, 100, false)
 	if err != nil || total < 3 {
 		t.Fatalf("all = %d records, err %v", total, err)
 	}
-	issues, n, err := repo.ListMergeRecords(0, 100, true)
+	issues, n, err := repo.ListMergeRecords(t.Context(), 0, 100, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,17 +72,10 @@ func TestMergeRecordsListTheUndosThatLeftSomethingBehind(t *testing.T) {
 // A deleted work's page is missing from catalog's answer like a true orphan,
 // and deleting it from the orphan list would make a restore impossible.
 func TestOrphanListLeavesDeletedWorksAlone(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM patch WHERE id IN (1499999971, 1499999972)`)
-		db.Exec(`DELETE FROM "user" WHERE id = 1499999971`)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id IN (1499999971, 1499999972)`)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = 1499999971`)
 	}
 	clean()
 	t.Cleanup(clean)
@@ -96,11 +84,9 @@ func TestOrphanListLeavesDeletedWorksAlone(t *testing.T) {
 		`INSERT INTO patch (id, vndb_id, user_id, updated) VALUES (1499999971, 'wiki-1499999971', 1499999971, now())`,
 		`INSERT INTO patch (id, vndb_id, user_id, updated, catalog_deleted_at) VALUES (1499999972, 'wiki-1499999972', 1499999971, now(), now())`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
-	ids, err := New(db).GetOrphanCandidateIDs()
+	ids, err := New(db, patchRepo.New(db)).GetOrphanCandidateIDs(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,20 +99,13 @@ func TestOrphanListLeavesDeletedWorksAlone(t *testing.T) {
 	}
 }
 
-func mergeTestDB(t *testing.T) *gorm.DB {
+func mergeTestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM patch_merge_record WHERE old_id BETWEEN 1499999973 AND 1499999976`)
-		db.Exec(`DELETE FROM patch WHERE id BETWEEN 1499999973 AND 1499999976`)
-		db.Exec(`DELETE FROM "user" WHERE id IN (1499999973, 1499999974)`)
+		testdb.Exec(t, db, `DELETE FROM patch_merge_record WHERE old_id BETWEEN 1499999973 AND 1499999976`)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id BETWEEN 1499999973 AND 1499999976`)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id IN (1499999973, 1499999974)`)
 	}
 	clean()
 	t.Cleanup(clean)
@@ -135,19 +114,17 @@ func mergeTestDB(t *testing.T) *gorm.DB {
 		`INSERT INTO patch (id, vndb_id, user_id, view, updated) VALUES (1499999973, 'v-mr-1', 1499999973, 10, now()), (1499999974, 'v-mr-2', 1499999974, 100, now())`,
 		`INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', 1499999973, 1499999973, now())`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		id, err := patchMerge.Begin(tx, patchMerge.ActionFold, 1499999973, 1499999974)
+	if err := database.InTx(t.Context(), db, func(tx pgx.Tx) error {
+		id, err := patchMerge.Begin(t.Context(), tx, patchMerge.ActionFold, 1499999973, 1499999974)
 		if err != nil {
 			return err
 		}
-		if err := patchMerge.Fold(tx, 1499999973, 1499999974); err != nil {
+		if err := patchMerge.Fold(t.Context(), tx, 1499999973, 1499999974); err != nil {
 			return err
 		}
-		return patchMerge.Finish(tx, id, 1499999974)
+		return patchMerge.Finish(t.Context(), tx, id, 1499999974)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -156,22 +133,22 @@ func mergeTestDB(t *testing.T) *gorm.DB {
 
 func TestOnlyAFailedUndoCanBeRetried(t *testing.T) {
 	db := mergeTestDB(t)
-	repo := New(db)
+	repo := New(db, patchRepo.New(db))
 	var recordID int64
-	db.Raw(`SELECT id FROM patch_merge_record WHERE old_id = 1499999973`).Scan(&recordID)
+	testdb.Read(t, db, &recordID, `SELECT id FROM patch_merge_record WHERE old_id = 1499999973`)
 
-	if _, err := repo.RetryMergeUndo(recordID, nil); err != ErrNoFailedUndo {
+	if _, err := repo.RetryMergeUndo(t.Context(), recordID, nil); err != ErrNoFailedUndo {
 		t.Fatalf("retry of a merge catalog never undid: %v, want it refused", err)
 	}
-	if err := patchMerge.MarkFailed(db, recordID, fmt.Errorf("boom")); err != nil {
+	if err := patchMerge.MarkFailed(t.Context(), db, recordID, fmt.Errorf("boom")); err != nil {
 		t.Fatal(err)
 	}
-	report, err := repo.RetryMergeUndo(recordID, nil)
+	report, err := repo.RetryMergeUndo(t.Context(), recordID, nil)
 	if err != nil || report == nil || report.MovedBack["patch_resource"] != 1 {
 		t.Fatalf("retry = (%+v, %v)", report, err)
 	}
 	var open bool
-	db.Raw(`SELECT undone_at IS NULL FROM patch_merge_record WHERE id = ?`, recordID).Scan(&open)
+	testdb.Read(t, db, &open, `SELECT undone_at IS NULL FROM patch_merge_record WHERE id = $1`, recordID)
 	if open {
 		t.Error("a retried undo left the record open")
 	}
@@ -179,17 +156,17 @@ func TestOnlyAFailedUndoCanBeRetried(t *testing.T) {
 
 func TestPurgeTakesTheUsersRowsOutOfMergeRecords(t *testing.T) {
 	db := mergeTestDB(t)
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		return purgeMergeSnapshots(tx, 1499999973, false, 1499999974)
+	if err := database.InTx(t.Context(), db, func(tx pgx.Tx) error {
+		return purgeMergeSnapshots(t.Context(), sqlcgen.New(tx), 1499999973, false, 1499999974)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var resources, pagesOfPurged, handed int64
-	db.Raw(`SELECT count(*) FROM patch_merge_record_row r JOIN patch_merge_record m ON m.id = r.record_id
-		WHERE m.old_id = 1499999973 AND r.table_name = 'patch_resource'`).Scan(&resources)
-	db.Raw(`SELECT count(*) FROM patch_merge_record_row WHERE table_name = 'patch' AND value->>'user_id' = '1499999973'`).Scan(&pagesOfPurged)
-	db.Raw(`SELECT count(*) FROM patch_merge_record_row r JOIN patch_merge_record m ON m.id = r.record_id
-		WHERE m.old_id = 1499999973 AND r.table_name = 'patch' AND r.row_id = 1499999973 AND r.value->>'user_id' = '1499999974'`).Scan(&handed)
+	testdb.Read(t, db, &resources, `SELECT count(*) FROM patch_merge_record_row r JOIN patch_merge_record m ON m.id = r.record_id
+		WHERE m.old_id = 1499999973 AND r.table_name = 'patch_resource'`)
+	testdb.Read(t, db, &pagesOfPurged, `SELECT count(*) FROM patch_merge_record_row WHERE table_name = 'patch' AND value->>'user_id' = '1499999973'`)
+	testdb.Read(t, db, &handed, `SELECT count(*) FROM patch_merge_record_row r JOIN patch_merge_record m ON m.id = r.record_id
+		WHERE m.old_id = 1499999973 AND r.table_name = 'patch' AND r.row_id = 1499999973 AND r.value->>'user_id' = '1499999974'`)
 	if resources != 0 || pagesOfPurged != 0 || handed != 1 {
 		t.Errorf("resource copies %d, pages naming the purged user %d, handed to the heir %d", resources, pagesOfPurged, handed)
 	}
@@ -199,36 +176,39 @@ func TestPurgeTakesTheUsersRowsOutOfMergeRecords(t *testing.T) {
 // took the retired page's counters off the survivor a second time.
 func TestConcurrentRetriesUndoOnce(t *testing.T) {
 	db := mergeTestDB(t)
-	repo := New(db)
+	repo := New(db, patchRepo.New(db))
 	var recordID int64
-	db.Raw(`SELECT id FROM patch_merge_record WHERE old_id = 1499999973`).Scan(&recordID)
-	if err := patchMerge.MarkFailed(db, recordID, fmt.Errorf("boom")); err != nil {
+	testdb.Read(t, db, &recordID, `SELECT id FROM patch_merge_record WHERE old_id = 1499999973`)
+	if err := patchMerge.MarkFailed(t.Context(), db, recordID, fmt.Errorf("boom")); err != nil {
 		t.Fatal(err)
 	}
 
-	first := db.Begin()
-	rec, err := patchMerge.FailedRecord(first, recordID)
+	first, err := db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := patchMerge.FailedRecord(t.Context(), first, recordID)
 	if err != nil || rec == nil {
 		t.Fatalf("record: %+v, %v", rec, err)
 	}
-	if _, err := patchMerge.Undo(first, rec, ""); err != nil {
-		first.Rollback()
+	if _, err := patchMerge.Undo(t.Context(), first, rec, ""); err != nil {
+		_ = first.Rollback(t.Context())
 		t.Fatal(err)
 	}
 	second := make(chan error, 1)
 	go func() {
-		_, err := repo.RetryMergeUndo(recordID, nil)
+		_, err := repo.RetryMergeUndo(t.Context(), recordID, nil)
 		second <- err
 	}()
 	time.Sleep(300 * time.Millisecond)
-	if err := first.Commit().Error; err != nil {
+	if err := first.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-second; err != ErrNoFailedUndo {
 		t.Errorf("second retry = %v, want it refused once the first had undone the merge", err)
 	}
 	var view int
-	db.Raw(`SELECT view FROM patch WHERE id = 1499999974`).Scan(&view)
+	testdb.Read(t, db, &view, `SELECT view FROM patch WHERE id = 1499999974`)
 	if view != 100 {
 		t.Errorf("survivor view = %d, want 100: the retired page's 10 taken off once", view)
 	}
