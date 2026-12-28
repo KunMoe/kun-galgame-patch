@@ -137,7 +137,7 @@ func TestAClientWithoutRedisStillReads(t *testing.T) {
 
 // An unconfigured deployment carries a nil *Client and expects ErrNotConfigured
 // from every read; the first cut of the cache dereferenced the receiver before
-// that check and panicked inside the fiber handler instead.
+// that check and panicked inside the handler instead.
 func TestANilClientStillReturnsNotConfigured(t *testing.T) {
 	var c *catalogv2.Client
 	if _, err := c.GetWork(context.Background(), 1, true); !errors.Is(err, catalogv2.ErrNotConfigured) {
