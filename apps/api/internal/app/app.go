@@ -15,6 +15,8 @@ import (
 	adminHandler "kun-galgame-patch-api/internal/platform/admin/handler"
 	adminRepo "kun-galgame-patch-api/internal/platform/admin/repository"
 	adminService "kun-galgame-patch-api/internal/platform/admin/service"
+	"kun-galgame-patch-api/internal/platform/agent"
+	"kun-galgame-patch-api/internal/platform/agent/tools"
 	"kun-galgame-patch-api/internal/platform/archive"
 	authHandler "kun-galgame-patch-api/internal/platform/auth/handler"
 	authRepo "kun-galgame-patch-api/internal/platform/auth/repository"
@@ -69,6 +71,7 @@ import (
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/imageclient"
 	"kun-galgame-patch-api/pkg/moemoepoint"
+	"kun-galgame-patch-api/pkg/platformsettings"
 	"kun-galgame-patch-api/pkg/storeclient"
 	"kun-galgame-patch-api/pkg/trustclient"
 	"kun-galgame-patch-api/pkg/userclient"
@@ -78,11 +81,18 @@ import (
 
 type App struct {
 	Handler http.Handler
-	stop    func()
+	// AgentTools serves the MCP tools moyu lends the assistant, on its own
+	// internal-only listener.
+	AgentTools http.Handler
+	assistant  *agent.Relay
+	stop       func()
 }
 
 // Close stops the background jobs.
 func (a *App) Close() { a.stop() }
+
+// CloseStreams ends the streams a shutdown would otherwise wait for.
+func (a *App) CloseStreams() { a.assistant.CloseStreams() }
 
 func validateConfig(cfg *config.Config) {
 	if cfg.NextMoeAPI.BaseURL != "" && cfg.NextMoeAPI.APIKey == "" {
@@ -314,9 +324,13 @@ func New(cfg *config.Config) *App {
 		deletions: account.NewDeletionSync(db, usrCli, adminSvc),
 	}.start()
 	pushStop := startActivityPush(cfg, db, communityCli, galgame)
+	platform := platformsettings.New(cfg.OAuth.ServerURL, cfg.OAuth.ClientID, cfg.OAuth.ClientSecret)
+	platformStop := platform.Start()
+	assistant := agent.NewRelay(cfg.Agent.BaseURL)
 	traffic := &middleware.Traffic{}
 	trafficStop := traffic.Start()
 	stopBackground := func() {
+		platformStop()
 		trafficStop()
 		permissionStop()
 		pushStop()
@@ -333,6 +347,7 @@ func New(cfg *config.Config) *App {
 		ratings: ratingHdl, libraries: libraryHdl, history: historyHdl,
 		permissions: permission.NewHandler(permissionSvc),
 		variables:   envconfig.NewHandler(envconfig.New(db, config.StoreKey()), usrCli),
+		features:    agent.NewFeatures(platform, assistant),
 	}
 	if cfg.BotSubmit.Configured() {
 		userID := cfg.BotSubmit.UserID
@@ -345,8 +360,13 @@ func New(cfg *config.Config) *App {
 		}
 	}
 	return &App{
-		Handler: newHandler(cfg.CORS, middleware.NewGuard(rdb, cfg.OAuth), api, faceHdl, im.NewRelay(cfg.Chat.BaseURL), traffic),
-		stop:    stopBackground,
+		Handler: newHandler(cfg.CORS, middleware.NewGuard(rdb, cfg.OAuth), api, faceHdl, im.NewRelay(cfg.Chat.BaseURL), assistant, traffic),
+		AgentTools: tools.Handler(tools.Deps{
+			Profiles: authSvc,
+			Store:    &tools.DBStore{Patches: patchRepository, Catalog: galgame},
+		}),
+		assistant: assistant,
+		stop:      stopBackground,
 	}
 }
 

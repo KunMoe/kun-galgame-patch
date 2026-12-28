@@ -16,6 +16,8 @@ export const kunNavItem: KunNavItem[] = [
   { name: '关于', href: '/doc' }
 ]
 
+export const kunAgentNavItem: KunNavItem = { name: 'AI 帮找', href: '/chat' }
+
 export const kunNavItemDesktop: KunNavItem[] = [
   { name: '发售月表', href: '/calendar' },
   { name: '发布补丁', href: '/edit/create' },

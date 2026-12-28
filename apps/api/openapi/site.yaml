@@ -2207,6 +2207,23 @@ components:
         - message
         - data
       type: object
+    EnvelopeFeatures:
+      properties:
+        code:
+          description: 0 on success
+          format: int64
+          type: integer
+        data:
+          oneOf:
+            - $ref: "#/components/schemas/Features"
+            - type: "null"
+        message:
+          type: string
+      required:
+        - code
+        - message
+        - data
+      type: object
     EnvelopeFeedPage:
       properties:
         code:
@@ -3879,6 +3896,13 @@ components:
           type: boolean
       required:
         - favorited
+      type: object
+    Features:
+      properties:
+        agent_enabled:
+          type: boolean
+      required:
+        - agent_enabled
       type: object
     FeedItem:
       properties:
@@ -15291,6 +15315,25 @@ paths:
       summary: Read a series and its works
       tags:
         - taxonomy
+  /site/features:
+    get:
+      operationId: get-site-features
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeFeatures"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppError"
+          description: Error
+      summary: Which optional parts of the site are switched on
+      tags:
+        - site
   /tag-block:
     get:
       operationId: get-tag-block

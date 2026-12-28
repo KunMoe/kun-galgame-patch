@@ -6,6 +6,7 @@ import { ADMIN_PANEL_PERMISSIONS } from '~/constants/admin'
 
 const userStore = useUserStore()
 const { canAny } = usePermissions()
+const { agentEnabled } = useSiteFeatures()
 const api = useApi()
 const { openLogoutModal } = useLogoutModal()
 const { accounts } = useKnownAccounts()
@@ -146,6 +147,14 @@ const handleCheckIn = async () => {
           aria-label="内容显示"
         />
       </div>
+      <NuxtLink
+        v-if="agentEnabled"
+        to="/chat"
+        class="hover:bg-default-100 flex items-center gap-2 rounded px-2 py-2 text-sm"
+      >
+        <KunIcon name="lucide:bot-message-square" class="size-4" />
+        AI 帮找
+      </NuxtLink>
       <NuxtLink
         :to="`/user/${userStore.user.id}/resource`"
         class="hover:bg-default-100 flex items-center gap-2 rounded px-2 py-2 text-sm"

@@ -9,6 +9,7 @@ const route = useRoute()
 const router = useRouter()
 const api = useApi()
 const searchStore = useSearchStore()
+const { agentEnabled } = useSiteFeatures()
 
 // The URL is the only source of truth for what is being searched: the command
 // palette, a shared link and the back button all hand the keyword over that way.
@@ -146,6 +147,12 @@ watch(
       </div>
 
       <div class="min-w-0">
+        <SearchAiHint
+          v-if="agentEnabled && !overviewPending"
+          :keywords="keywords"
+          class="mb-6"
+        />
+
         <SearchOverview
           v-if="currentType === 'all'"
           :keywords="keywords"

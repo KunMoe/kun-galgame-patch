@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { useWindowScroll } from '@vueuse/core'
-import { kunNavItemDesktop, kunTopBarCategories } from '~/constants/top-bar'
+import {
+  kunAgentNavItem,
+  kunNavItemDesktop,
+  kunTopBarCategories
+} from '~/constants/top-bar'
 
 const route = useRoute()
 const isMenuOpen = ref(false)
@@ -10,6 +14,15 @@ const { y } = useWindowScroll()
 const scrolled = computed(() => y.value > 8)
 
 const { hasReleaseToday } = useGalgameReleaseToday()
+const { agentEnabled } = useSiteFeatures()
+
+const navItems = computed(() =>
+  agentEnabled.value
+    ? kunNavItemDesktop.flatMap((item) =>
+        item.href === '/calendar' ? [item, kunAgentNavItem] : [item]
+      )
+    : kunNavItemDesktop
+)
 
 watch(
   () => route.path,
@@ -85,7 +98,7 @@ watch(
         </KunPopover>
 
         <NuxtLink
-          v-for="item in kunNavItemDesktop"
+          v-for="item in navItems"
           :key="item.href"
           :to="item.href"
           :class="

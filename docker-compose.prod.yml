@@ -56,7 +56,9 @@ services:
     # 即使 webhook 在构建完成后才触发也照样跑旧镜像。
     pull_policy: always
     environment: { <<: *moyu-api-env }
-    expose: ["5214"]
+    # 5216 lends the assistant moyu's read-only tools. Internal only: it answers
+    # whoever presents a user token, so never publish it.
+    expose: ["5214", "5216"]
     # The public developer-platform face (NextMoe doc 08 §16.5). These labels are
     # hand-written because they carry a middleware Dokploy's Domains panel cannot
     # express; the www.moyu.moe `/api/v1` routers beside them are still Dokploy's

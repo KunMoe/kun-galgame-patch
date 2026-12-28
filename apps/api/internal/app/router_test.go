@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/platform/agent"
 	faceHandler "kun-galgame-patch-api/internal/platform/face/handler"
 	"kun-galgame-patch-api/internal/platform/im"
 	"kun-galgame-patch-api/pkg/config"
@@ -21,7 +22,7 @@ import (
 // enough for every request that must be answered before one is reached.
 func bare() http.Handler {
 	return newHandler(config.CORSConfig{AllowOrigins: "https://www.moyu.moe"}, middleware.NewGuard(nil, config.OAuthConfig{}),
-		domains{bot: &botLane{key: "secret"}}, faceHandler.New(nil), im.NewRelay(""), &middleware.Traffic{})
+		domains{bot: &botLane{key: "secret"}}, faceHandler.New(nil), im.NewRelay(""), agent.NewRelay(""), &middleware.Traffic{})
 }
 
 func TestRefusals(t *testing.T) {
@@ -39,6 +40,8 @@ func TestRefusals(t *testing.T) {
 		{"nor its search", "GET", "/api/v1/engine", 404, float64(40400)},
 		{"a session route without a session", "GET", "/api/v1/message", 401, float64(40100)},
 		{"the relay without a session", "GET", "/api/v1/im/state", 401, float64(40100)},
+		{"the assistant without a session", "GET", "/api/v1/agent/quota", 401, float64(40100)},
+		{"its stream without a session", "GET", "/api/v1/agent/runs/r1/stream", 401, float64(40100)},
 		{"the bot lane without its key", "POST", "/api/v1/bot/upload/init", 401, float64(40100)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

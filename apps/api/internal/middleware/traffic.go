@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,7 +26,11 @@ func (t *Traffic) Wrap(next http.Handler) http.Handler {
 		}
 		start, seen := time.Now(), &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(seen, r)
-		t.count(seen.status, time.Since(start))
+		// A stream is open for as long as its answer is being written, which says
+		// nothing about how fast this service is.
+		if !strings.HasPrefix(seen.Header().Get("Content-Type"), "text/event-stream") {
+			t.count(seen.status, time.Since(start))
+		}
 	})
 }
 
