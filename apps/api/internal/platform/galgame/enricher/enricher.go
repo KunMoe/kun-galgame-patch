@@ -150,7 +150,7 @@ func BuildPatchSummaryMap(ctx context.Context, galgame *galgameClient.Client, db
 		return out
 	}
 
-	rows, err := db.LookupPatchesByIDs(patchIDs)
+	rows, err := db.ListPatches(ctx, patchIDs)
 	if err != nil || len(rows) == 0 {
 		return out
 	}
@@ -202,7 +202,7 @@ func resolveUserPtr(ctx context.Context, users *userclient.Client, id *int) *pat
 }
 
 type PatchSummaryDB interface {
-	LookupPatchesByIDs(ids []int) ([]patchModel.Patch, error)
+	ListPatches(ctx context.Context, ids []int) ([]patchModel.Patch, error)
 }
 
 func EnrichPatch(ctx context.Context, galgame *galgameClient.Client, users *userclient.Client, p *patchModel.Patch, contentLimit string) *GalgameCard {

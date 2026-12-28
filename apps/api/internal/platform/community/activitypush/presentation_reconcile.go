@@ -5,10 +5,9 @@ import (
 	"fmt"
 	"slices"
 
-	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/communityclient"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const wallSweepPage = 100
@@ -80,8 +79,8 @@ func (p *Pusher) PresentWalls(ctx context.Context) (int, error) {
 
 // EnsurePresented queues a wall that just took a comment unless community
 // already holds a live presentation for it.
-func EnsurePresented(ctx context.Context, db *gorm.DB, kind int32, anchorID string) error {
-	_, err := store{db: db}.enqueueUnpresented(ctx, []anchorRef{{Kind: kind, ID: anchorID}})
+func EnsurePresented(ctx context.Context, pool *pgxpool.Pool, kind int32, anchorID string) error {
+	_, err := newStore(pool).enqueueUnpresented(ctx, []anchorRef{{Kind: kind, ID: anchorID}})
 	return err
 }
 
@@ -111,12 +110,12 @@ func (p *Pusher) loadStoredPresentations(ctx context.Context) (map[anchorRef]com
 // not covered by the first: a game page renders for any catalog work, and a
 // comment on one does not create its patch row.
 func (p *Pusher) localAnchors(ctx context.Context) ([]anchorRef, error) {
-	db := p.store.db.WithContext(ctx)
-	var patchIDs, resourceIDs []int
-	if err := db.Model(&patchModel.Patch{}).Order("id").Pluck("id", &patchIDs).Error; err != nil {
+	patchIDs, err := p.store.q.ListPatchIDs(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if err := db.Model(&patchModel.PatchResource{}).Order("id").Pluck("id", &resourceIDs).Error; err != nil {
+	resourceIDs, err := p.store.q.ListResourceIDs(ctx)
+	if err != nil {
 		return nil, err
 	}
 	walls, err := p.gameWalls(ctx)
@@ -164,15 +163,6 @@ func (p *Pusher) gameWalls(ctx context.Context) ([]anchorRef, error) {
 		}
 		cursor = res.NextCursor
 	}
-}
-
-func uniqueAnchors(refs []anchorRef) []anchorRef {
-	rows := presentationRows(refs)
-	out := make([]anchorRef, len(rows))
-	for i, r := range rows {
-		out[i] = anchorRef{Kind: r.AnchorKind, ID: r.AnchorID}
-	}
-	return out
 }
 
 func presentationDiffers(want *communityclient.AnchorPresentation, have communityclient.StoredAnchorPresentation) bool {

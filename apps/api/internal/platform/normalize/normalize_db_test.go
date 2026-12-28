@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -18,9 +18,7 @@ import (
 	"kun-galgame-patch-api/internal/platform/upload"
 	"kun-galgame-patch-api/pkg/artifactclient"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -38,25 +36,14 @@ const (
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 050, with `go test -count=1 -p 1`.
-func normalizeDB(t *testing.T) *gorm.DB {
+func normalizeDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT to_regclass('patch_resource_normalize') IS NOT NULL`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 050: %v", err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM patch WHERE id = ?`, testPatch)
-		db.Exec(`DELETE FROM "user" WHERE id = ?`, testUser)
-		db.Exec(`DELETE FROM patch_resource_repack_purge WHERE resource_id = ?`, testResource)
-		db.Exec(`DELETE FROM patch_resource_change WHERE resource_id = ?`, testResource)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id = $1`, testPatch)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, testUser)
+		testdb.Exec(t, db, `DELETE FROM patch_resource_repack_purge WHERE resource_id = $1`, testResource)
+		testdb.Exec(t, db, `DELETE FROM patch_resource_change WHERE resource_id = $1`, testResource)
 	}
 	clean()
 	t.Cleanup(clean)
@@ -68,9 +55,7 @@ func normalizeDB(t *testing.T) *gorm.DB {
 				'2025-03-01T12:00:00Z', '2025-03-01T12:00:00Z', '2025-03-01T12:00:00Z')`,
 		`DELETE FROM patch_resource_change WHERE resource_id = 1499999902`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
 	return db
 }
@@ -173,31 +158,27 @@ type resourceRow struct {
 	Updated      time.Time
 }
 
-func resource(t *testing.T, db *gorm.DB) resourceRow {
+func resource(t *testing.T, db *pgxpool.Pool) resourceRow {
 	t.Helper()
 	var out resourceRow
-	if err := db.Raw(`SELECT artifact_uuid, password, size, blake3, note, update_time, updated FROM patch_resource WHERE id = ?`,
-		testResource).Scan(&out).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &out, `SELECT artifact_uuid, password, size, blake3, note, update_time, updated FROM patch_resource WHERE id = $1`,
+		testResource)
 	return out
 }
 
-func strings_(t *testing.T, db *gorm.DB, q string) []string {
+func strings_(t *testing.T, db *pgxpool.Pool, q string) []string {
 	t.Helper()
 	var out []string
-	if err := db.Raw(q, testResource).Scan(&out).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &out, q, testResource)
 	return out
 }
 
-func purgeQueue(t *testing.T, db *gorm.DB) []string {
-	return strings_(t, db, `SELECT artifact_uuid FROM patch_resource_repack_purge WHERE resource_id = ? ORDER BY artifact_uuid`)
+func purgeQueue(t *testing.T, db *pgxpool.Pool) []string {
+	return strings_(t, db, `SELECT artifact_uuid FROM patch_resource_repack_purge WHERE resource_id = $1 ORDER BY artifact_uuid`)
 }
 
-func feed(t *testing.T, db *gorm.DB) []string {
-	return strings_(t, db, `SELECT kind FROM patch_resource_change WHERE resource_id = ? ORDER BY seq`)
+func feed(t *testing.T, db *pgxpool.Pool) []string {
+	return strings_(t, db, `SELECT kind FROM patch_resource_change WHERE resource_id = $1 ORDER BY seq`)
 }
 
 func TestSwapChangesOnlyTheFile(t *testing.T) {
@@ -243,8 +224,8 @@ func TestSwapChangesOnlyTheFile(t *testing.T) {
 		t.Fatalf("purge queue = %v, want the original", got)
 	}
 	var held bool
-	db.Raw(`SELECT next_attempt_at > now() + interval '29 days' FROM patch_resource_repack_purge WHERE artifact_uuid = ?`,
-		srcUUID).Scan(&held)
+	testdb.Read(t, db, &held, `SELECT next_attempt_at > now() + interval '29 days' FROM patch_resource_repack_purge WHERE artifact_uuid = $1`,
+		srcUUID)
 	if !held {
 		t.Fatal("the original is due for deletion within 29 days of the swap")
 	}
@@ -295,7 +276,7 @@ func TestPromotingTheRepack(t *testing.T) {
 		t.Fatalf("claimed %+v, want the resource with its repack", jobs)
 	}
 	var counted bool
-	db.Raw(`SELECT claimed_at IS NOT NULL FROM patch_resource_normalize WHERE source_artifact_uuid = ?`, srcUUID).Scan(&counted)
+	testdb.Read(t, db, &counted, `SELECT claimed_at IS NOT NULL FROM patch_resource_normalize WHERE source_artifact_uuid = $1`, srcUUID)
 	if counted {
 		t.Fatal("a promotion claim counts toward the daily cap")
 	}
@@ -306,7 +287,7 @@ func TestPromotingTheRepack(t *testing.T) {
 	if got := resource(t, db).ArtifactUUID; got != repackUUID {
 		t.Fatalf("file = %s, want the repack", got)
 	}
-	if got := strings_(t, db, `SELECT artifact_uuid FROM patch_resource_repack WHERE resource_id = ?`); len(got) != 0 {
+	if got := strings_(t, db, `SELECT artifact_uuid FROM patch_resource_repack WHERE resource_id = $1`); len(got) != 0 {
 		t.Fatalf("repack row survived its promotion: %v", got)
 	}
 	if got := purgeQueue(t, db); !slices.Equal(got, []string{srcUUID}) {
@@ -352,9 +333,7 @@ func TestReplacedSourceDiscardsTheProduct(t *testing.T) {
 	if jobs := claimOurs(t, svc); len(jobs) != 1 {
 		t.Fatalf("claimed %d jobs, want 1", len(jobs))
 	}
-	if err := db.Exec(`UPDATE patch_resource SET artifact_uuid = ? WHERE id = ?`, newSrcUUID, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET artifact_uuid = $1 WHERE id = $2`, newSrcUUID, testResource)
 	if _, err := svc.Complete(ctx, testResource, testUser, complete(productUUID, srcUUID, false)); !errors.Is(err, ErrSourceChanged) {
 		t.Fatalf("complete against a replaced source: %v, want ErrSourceChanged", err)
 	}
@@ -384,10 +363,8 @@ func TestFailIsTerminalForTheFile(t *testing.T) {
 	if err := svc.Fail(ctx, testResource, FailRequest{SourceArtifactUUID: srcUUID, Code: "wrong_password", Message: "crc"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`UPDATE patch_resource_normalize SET lease_until = now() - interval '1 second'
-		WHERE resource_id = ?`, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource_normalize SET lease_until = now() - interval '1 second'
+		WHERE resource_id = $1`, testResource)
 	if jobs := claimOurs(t, svc); len(jobs) != 0 {
 		t.Fatalf("a failed file was offered again: %+v", jobs)
 	}
@@ -395,9 +372,7 @@ func TestFailIsTerminalForTheFile(t *testing.T) {
 		t.Fatalf("a failure touched the resource: %+v", got)
 	}
 
-	if err := db.Exec(`UPDATE patch_resource SET artifact_uuid = ? WHERE id = ?`, newSrcUUID, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET artifact_uuid = $1 WHERE id = $2`, newSrcUUID, testResource)
 	if jobs := claimOurs(t, svc); len(jobs) != 1 || jobs[0].ArtifactUUID != newSrcUUID {
 		t.Fatalf("after the author replaced a failed file claimed %+v", jobs)
 	}
@@ -408,10 +383,8 @@ func TestLeasesLapseAndRunOut(t *testing.T) {
 	svc := New(db, artifacts(t), owners{allow: true})
 	lapse := func() {
 		t.Helper()
-		if err := db.Exec(`UPDATE patch_resource_normalize SET lease_until = now() - interval '1 second'
-			WHERE resource_id = ?`, testResource).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, `UPDATE patch_resource_normalize SET lease_until = now() - interval '1 second'
+			WHERE resource_id = $1`, testResource)
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -424,7 +397,7 @@ func TestLeasesLapseAndRunOut(t *testing.T) {
 		t.Fatalf("offered after %d lapsed leases: %+v", maxAttempts, jobs)
 	}
 	var code string
-	db.Raw(`SELECT code FROM patch_resource_normalize WHERE source_artifact_uuid = ?`, srcUUID).Scan(&code)
+	testdb.Read(t, db, &code, `SELECT code FROM patch_resource_normalize WHERE source_artifact_uuid = $1`, srcUUID)
 	if code != "abandoned" {
 		t.Fatalf("code = %q, want abandoned", code)
 	}
@@ -433,27 +406,23 @@ func TestLeasesLapseAndRunOut(t *testing.T) {
 func TestMissingSourceIsFailed(t *testing.T) {
 	db := normalizeDB(t)
 	svc := New(db, artifacts(t), owners{allow: true})
-	if err := db.Exec(`UPDATE patch_resource SET artifact_uuid = ? WHERE id = ?`, missingUUID, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET artifact_uuid = $1 WHERE id = $2`, missingUUID, testResource)
 	if jobs := claimOurs(t, svc); len(jobs) != 0 {
 		t.Fatalf("claimed a file the artifact service lacks: %+v", jobs)
 	}
 	var row struct{ State, Code string }
-	db.Raw(`SELECT state, code FROM patch_resource_normalize WHERE source_artifact_uuid = ?`, missingUUID).Scan(&row)
+	testdb.Read(t, db, &row, `SELECT state, code FROM patch_resource_normalize WHERE source_artifact_uuid = $1`, missingUUID)
 	if row.State != "failed" || row.Code != "source_missing" {
 		t.Fatalf("job = %+v, want failed source_missing", row)
 	}
 }
 
-func attachRepack(t *testing.T, db *gorm.DB) {
+func attachRepack(t *testing.T, db *pgxpool.Pool) {
 	t.Helper()
-	if err := db.Exec(`INSERT INTO patch_resource_repack
+	testdb.Exec(t, db, `INSERT INTO patch_resource_repack
 			(resource_id, artifact_uuid, source_artifact_uuid, blake3, bytes, file_count, source_blake3)
-		VALUES (?, ?, ?, ?, ?, 4, ?)`,
-		testResource, repackUUID, srcUUID, strings.Repeat("ab", 32), productBytes, strings.Repeat("cd", 32)).Error; err != nil {
-		t.Fatal(err)
-	}
+		VALUES ($1, $2, $3, $4, $5, 4, $6)`,
+		testResource, repackUUID, srcUUID, strings.Repeat("ab", 32), productBytes, strings.Repeat("cd", 32))
 }
 
 func TestTargetedClaim(t *testing.T) {
@@ -473,10 +442,8 @@ func TestTargetedClaim(t *testing.T) {
 func TestDailyCap(t *testing.T) {
 	db := normalizeDB(t)
 	svc := New(db, artifacts(t), owners{allow: true})
-	if err := db.Exec(`INSERT INTO patch_resource_normalize (source_artifact_uuid, resource_id, state, claimed_at)
-		SELECT 'cap-' || g, ?, 'failed', now() FROM generate_series(1, ?) g`, testResource, dailyClaimCap).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `INSERT INTO patch_resource_normalize (source_artifact_uuid, resource_id, state, claimed_at)
+		SELECT 'cap-' || g, $1, 'failed', now() FROM generate_series(1, $2) g`, testResource, dailyClaimCap)
 	if jobs := claimOurs(t, svc); len(jobs) != 0 {
 		t.Fatalf("claimed past the daily cap: %+v", jobs)
 	}
@@ -484,13 +451,9 @@ func TestDailyCap(t *testing.T) {
 	if jobs := claimOurs(t, svc); len(jobs) != 1 || jobs[0].Repack == nil {
 		t.Fatalf("a promotion was held back by the cap: %+v", jobs)
 	}
-	if err := db.Exec(`DELETE FROM patch_resource_repack WHERE resource_id = ?`, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`UPDATE patch_resource_normalize SET claimed_at = now() - interval '2 days', lease_until = now()
-		WHERE resource_id = ?`, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `DELETE FROM patch_resource_repack WHERE resource_id = $1`, testResource)
+	testdb.Exec(t, db, `UPDATE patch_resource_normalize SET claimed_at = now() - interval '2 days', lease_until = now()
+		WHERE resource_id = $1`, testResource)
 	if jobs := claimOurs(t, svc); len(jobs) != 1 || jobs[0].Repack != nil {
 		t.Fatalf("claimed %+v once yesterday's claims stopped counting, want the upload", jobs)
 	}
@@ -515,9 +478,7 @@ func TestRevertKeepsTheOriginal(t *testing.T) {
 		`UPDATE patch_resource_normalize SET state = 'failed', code = 'reverted' WHERE resource_id = 1499999902`,
 		`UPDATE patch_resource_repack_purge SET next_attempt_at = now() WHERE resource_id = 1499999902`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
 	if got := resource(t, db); got.ArtifactUUID != srcUUID || got.Password != "moyu.moe" || got.Size != "1 MB" {
 		t.Fatalf("resource after the revert = %+v", got)
@@ -554,12 +515,8 @@ func (d *deletes) client(t *testing.T) *artifactclient.Client {
 func TestDeletedResourceDiscardsTheProduct(t *testing.T) {
 	db := normalizeDB(t)
 	svc := New(db, artifacts(t), owners{allow: true})
-	if err := db.Exec(`DELETE FROM patch_resource WHERE id = ?`, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`DELETE FROM patch_resource_repack_purge WHERE resource_id = ?`, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `DELETE FROM patch_resource WHERE id = $1`, testResource)
+	testdb.Exec(t, db, `DELETE FROM patch_resource_repack_purge WHERE resource_id = $1`, testResource)
 	if _, err := svc.Complete(context.Background(), testResource, testUser, complete(productUUID, srcUUID, false)); !errors.Is(err, ErrResourceNotFound) {
 		t.Fatalf("complete on a deleted resource: %v, want ErrResourceNotFound", err)
 	}
@@ -576,18 +533,14 @@ func TestConcurrentClaimsNeverShareAFile(t *testing.T) {
 	svc := New(db, artifacts(t), owners{allow: true})
 	const extra = 8
 	for i := 1; i <= extra; i++ {
-		if err := db.Exec(`INSERT INTO patch_resource (id, storage, artifact_uuid, user_id, galgame_id, updated)
-			VALUES (?, 's3', ?, ?, ?, now())`,
-			testResource+i, fmt.Sprintf("00000000-0000-4000-8000-0000000001%02d", i), testUser, testPatch).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, `INSERT INTO patch_resource (id, storage, artifact_uuid, user_id, galgame_id, updated)
+			VALUES ($1, 's3', $2, $3, $4, now())`,
+			testResource+i, fmt.Sprintf("00000000-0000-4000-8000-0000000001%02d", i), testUser, testPatch)
 	}
 
 	for round := 0; round < 3; round++ {
-		if err := db.Exec(`DELETE FROM patch_resource_normalize WHERE resource_id BETWEEN ? AND ?`,
-			testResource, testResource+extra).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, `DELETE FROM patch_resource_normalize WHERE resource_id BETWEEN $1 AND $2`,
+			testResource, testResource+extra)
 		var (
 			mu   sync.Mutex
 			got  []int
@@ -628,9 +581,7 @@ func TestConcurrentClaimsNeverShareAFile(t *testing.T) {
 func TestADeletedWorkIsNotNormalized(t *testing.T) {
 	db := normalizeDB(t)
 	svc := New(db, artifacts(t), owners{allow: true})
-	if err := db.Exec(`UPDATE patch SET catalog_deleted_at = now() WHERE id = ?`, testPatch).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch SET catalog_deleted_at = now() WHERE id = $1`, testPatch)
 	if jobs, err := svc.Claim(context.Background(), MaxClaim, []int{testResource}); err != nil || len(jobs) != 0 {
 		t.Fatalf("claimed %+v (%v) on a deleted work", jobs, err)
 	}

@@ -15,7 +15,7 @@ import (
 	"kun-galgame-patch-api/pkg/imageclient"
 	"kun-galgame-patch-api/pkg/userclient"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 var hash64 = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
@@ -59,8 +59,8 @@ func (s *DocService) effectiveAuthorAvatar(b *userclient.Brief) string {
 	return b.Avatar
 }
 
-func (s *DocService) List() (*model.PostsResponse, error) {
-	docs, err := s.repo.GetAll(true)
+func (s *DocService) List(ctx context.Context) (*model.PostsResponse, error) {
+	docs, err := s.repo.GetAll(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -70,8 +70,8 @@ func (s *DocService) List() (*model.PostsResponse, error) {
 	}, nil
 }
 
-func (s *DocService) ListPinned() ([]model.CarouselItem, error) {
-	docs, err := s.repo.GetAll(true)
+func (s *DocService) ListPinned(ctx context.Context) ([]model.CarouselItem, error) {
+	docs, err := s.repo.GetAll(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -184,11 +184,11 @@ func directoryLabel(cat string) string {
 	return cat
 }
 
-func (s *DocService) GetPost(slug string) (*model.PostDetail, error) {
+func (s *DocService) GetPost(ctx context.Context, slug string) (*model.PostDetail, error) {
 	if slug == "" || strings.Contains(slug, "..") {
-		return nil, gorm.ErrRecordNotFound
+		return nil, pgx.ErrNoRows
 	}
-	docs, err := s.repo.GetAll(true)
+	docs, err := s.repo.GetAll(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func (s *DocService) GetPost(slug string) (*model.PostDetail, error) {
 		}
 	}
 	if idx < 0 {
-		return nil, gorm.ErrRecordNotFound
+		return nil, pgx.ErrNoRows
 	}
 
 	html, toc, err := markdown.RenderWithTOC(docs[idx].Content)
@@ -248,15 +248,15 @@ func (s *DocService) GetPost(slug string) (*model.PostDetail, error) {
 	}, nil
 }
 
-func (s *DocService) IncrementViewBySlug(slug string) {
-	d, err := s.repo.GetBySlug(slug)
+func (s *DocService) IncrementViewBySlug(ctx context.Context, slug string) {
+	d, err := s.repo.GetBySlug(ctx, slug)
 	if err == nil && d.Status == model.StatusPublished {
-		_ = s.repo.IncrementView(int(d.ID))
+		_ = s.repo.IncrementView(ctx, int(d.ID))
 	}
 }
 
-func (s *DocService) ListAdmin() ([]model.AdminItem, error) {
-	docs, err := s.repo.GetAll(false)
+func (s *DocService) ListAdmin(ctx context.Context) ([]model.AdminItem, error) {
+	docs, err := s.repo.GetAll(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -278,8 +278,8 @@ func (s *DocService) ListAdmin() ([]model.AdminItem, error) {
 	return items, nil
 }
 
-func (s *DocService) GetForEdit(id int) (*model.AdminDetail, error) {
-	d, err := s.repo.GetByID(id)
+func (s *DocService) GetForEdit(ctx context.Context, id int) (*model.AdminDetail, error) {
+	d, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +302,7 @@ func (s *DocService) GetForEdit(id int) (*model.AdminDetail, error) {
 
 func (s *DocService) Create(ctx context.Context, userID int, req dto.DocCreateRequest) (*model.Doc, error) {
 	slug := composeSlug(req.Category, req.Name)
-	if _, err := s.repo.GetBySlug(slug); err == nil {
+	if _, err := s.repo.GetBySlug(ctx, slug); err == nil {
 		return nil, fmt.Errorf("该分类下已存在同名文档: %s", slug)
 	}
 	date := req.Date
@@ -334,19 +334,21 @@ func (s *DocService) Create(ctx context.Context, userID int, req dto.DocCreateRe
 		// image host into the row -- the same shape that killed the sticker URLs.
 		doc.AuthorAvatar = markdown.NormalizeContentImageURLs(s.effectiveAuthorAvatar(b))
 	}
-	if err := s.repo.Create(doc); err != nil {
+	if err := s.repo.Create(ctx, doc); err != nil {
 		return nil, err
 	}
 	return doc, nil
 }
 
-func (s *DocService) Update(id int, req dto.DocUpdateRequest) (*model.Doc, error) {
-	cur, err := s.repo.GetByID(id)
+func (s *DocService) Update(ctx context.Context, id int, req dto.DocUpdateRequest) (*model.Doc, error) {
+	cur, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 
-	fields := map[string]any{}
+	edit := repository.Edit{
+		Title: req.Title, Description: req.Description, Content: req.Content, Date: req.Date, Status: req.Status, Pin: req.Pin,
+	}
 	newCat := cur.Category
 	newName := nameOf(cur.Slug, cur.Category)
 	slugTouched := false
@@ -360,48 +362,27 @@ func (s *DocService) Update(id int, req dto.DocUpdateRequest) (*model.Doc, error
 	}
 	if slugTouched {
 		newSlug := composeSlug(newCat, newName)
-		fields["category"] = newCat
+		edit.Category = &newCat
 		if newSlug != cur.Slug {
-			if existing, e := s.repo.GetBySlug(newSlug); e == nil && existing.ID != cur.ID {
+			if existing, e := s.repo.GetBySlug(ctx, newSlug); e == nil && existing.ID != cur.ID {
 				return nil, fmt.Errorf("该分类下已存在同名文档: %s", newSlug)
 			}
-			fields["slug"] = newSlug
+			edit.Slug = &newSlug
 		}
-	}
-	if req.Title != nil {
-		fields["title"] = *req.Title
-	}
-	if req.Description != nil {
-		fields["description"] = *req.Description
-	}
-	if req.Content != nil {
-		fields["content"] = *req.Content
 	}
 	if req.BannerImageHash != nil {
 		if *req.BannerImageHash != "" && !hash64.MatchString(*req.BannerImageHash) {
 			return nil, fmt.Errorf("banner_image_hash 必须是 64 位十六进制 hash")
 		}
-		fields["banner_image_hash"] = *req.BannerImageHash
+		edit.BannerImageHash = req.BannerImageHash
 	}
-	if req.Date != nil {
-		fields["date"] = *req.Date
+	if err := s.repo.Update(ctx, id, edit); err != nil {
+		return nil, err
 	}
-	if req.Status != nil {
-		fields["status"] = *req.Status
-	}
-	if req.Pin != nil {
-		fields["pin"] = *req.Pin
-	}
-
-	if len(fields) > 0 {
-		if err := s.repo.Update(id, fields); err != nil {
-			return nil, err
-		}
-	}
-	return s.repo.GetByID(id)
+	return s.repo.GetByID(ctx, id)
 }
 
-func (s *DocService) Delete(id int) error { return s.repo.Delete(id) }
+func (s *DocService) Delete(ctx context.Context, id int) error { return s.repo.Delete(ctx, id) }
 
 func composeSlug(category, name string) string {
 	return strings.Trim(category, "/") + "/" + strings.Trim(name, "/")

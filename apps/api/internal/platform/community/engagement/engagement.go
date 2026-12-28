@@ -112,7 +112,7 @@ func (s *Service) ReadWall(ctx context.Context, userID int, anchorKind int32, an
 			communityclient.LogDegraded(ctx, "community engagement: mark read failed", err, "thread_id", threadID)
 		} else {
 			row = view
-			s.inbox.MarkThreadRead(userID, threadID, view.LastReadPostNumber)
+			s.inbox.MarkThreadRead(ctx, userID, threadID, view.LastReadPostNumber)
 		}
 	}
 
@@ -155,7 +155,7 @@ func (s *Service) SetWallLevel(ctx context.Context, userID int, anchorKind int32
 			communityclient.LogDegraded(ctx, "community engagement: mark read after follow failed", err, "thread_id", threadID)
 		} else {
 			threadView = read
-			s.inbox.MarkThreadRead(userID, threadID, read.LastReadPostNumber)
+			s.inbox.MarkThreadRead(ctx, userID, threadID, read.LastReadPostNumber)
 		}
 	}
 	return toState(threadID, threadView), nil

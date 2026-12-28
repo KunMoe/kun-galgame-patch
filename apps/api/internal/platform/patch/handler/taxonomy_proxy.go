@@ -67,7 +67,7 @@ func (h *PatchHandler) GalgameTaxonomyDetailProxy(c fiber.Ctx) error {
 			ids = append(ids, briefs[i].ID)
 		}
 	}
-	localPatches, lerr := h.service.GetPatchesByIDs(ids)
+	localPatches, lerr := h.service.GetPatchesByIDs(c.Context(), ids)
 	if lerr != nil {
 		slog.Warn("拉本地 patch 失败，将走 galgame 仅元信息的降级路径",
 			"error", lerr, "count", len(ids))

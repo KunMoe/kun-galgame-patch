@@ -7,11 +7,9 @@ package model
 // link minted before the cutover addresses #comment-<old id>, and the import
 // tool is what fills this in.
 type PatchCommentCommunityMap struct {
-	OldCommentID int   `gorm:"primaryKey;column:old_comment_id" json:"old_comment_id"`
-	ThreadID     int64 `gorm:"column:thread_id" json:"thread_id"`
-	PostID       int64 `gorm:"column:post_id" json:"post_id"`
-	GalgameID    int   `gorm:"column:galgame_id" json:"galgame_id"`
-	ResourceID   *int  `gorm:"column:resource_id" json:"resource_id"`
+	OldCommentID int   `json:"old_comment_id"`
+	ThreadID     int64 `json:"thread_id"`
+	PostID       int64 `json:"post_id"`
+	GalgameID    int   `json:"galgame_id"`
+	ResourceID   *int  `json:"resource_id"`
 }
-
-func (PatchCommentCommunityMap) TableName() string { return "patch_comment_community_map" }

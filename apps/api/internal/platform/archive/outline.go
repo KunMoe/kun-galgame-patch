@@ -13,7 +13,7 @@ func (l *Listing) Outline() {
 	if len(l.Entries) <= outlineAbove {
 		return
 	}
-	out := make(FileEntries, 0, 64)
+	out := make([]FileEntry, 0, 64)
 	seen := make(map[string]struct{})
 	cut := make(map[string]int)
 	child := make(map[string]struct{})

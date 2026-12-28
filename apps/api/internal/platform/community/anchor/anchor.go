@@ -76,7 +76,7 @@ type Resolver struct {
 // ResourceOwner answers which game each resource hangs off. A resource wall's
 // anchor carries only the resource id, and the row has to name the game.
 type ResourceOwner interface {
-	ResourcePatchIDs(resourceIDs []int) (map[int]int, error)
+	ResourcePatchIDs(ctx context.Context, resourceIDs []int) (map[int]int, error)
 }
 
 func New(galgame *galgameClient.Client, resource ResourceOwner) *Resolver {
@@ -85,7 +85,7 @@ func New(galgame *galgameClient.Client, resource ResourceOwner) *Resolver {
 
 // Resolve maps every anchor it recognises. A catalog-anchored wall another site
 // opened is left out rather than linked to a moyu page that never held it.
-func (r *Resolver) Resolve(refs []Ref) (map[Ref]Target, error) {
+func (r *Resolver) Resolve(ctx context.Context, refs []Ref) (map[Ref]Target, error) {
 	out := make(map[Ref]Target, len(refs))
 	resourceRefs := make(map[int][]Ref)
 
@@ -113,7 +113,7 @@ func (r *Resolver) Resolve(refs []Ref) (map[Ref]Target, error) {
 		patchIDs := map[int]int{}
 		if r.resource != nil {
 			var err error
-			if patchIDs, err = r.resource.ResourcePatchIDs(ids); err != nil {
+			if patchIDs, err = r.resource.ResourcePatchIDs(ctx, ids); err != nil {
 				return nil, err
 			}
 		}
@@ -133,7 +133,7 @@ func (r *Resolver) Resolve(refs []Ref) (map[Ref]Target, error) {
 // wall as a row the reader has to recognise. Names come from catalog in one
 // batch; a name that does not arrive leaves Label standing.
 func (r *Resolver) ResolveNamed(ctx context.Context, refs []Ref) (map[Ref]Target, error) {
-	targets, err := r.Resolve(refs)
+	targets, err := r.Resolve(ctx, refs)
 	if err != nil || r.galgame == nil || len(targets) == 0 {
 		return targets, err
 	}

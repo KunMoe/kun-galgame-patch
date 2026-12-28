@@ -7,14 +7,12 @@ import (
 )
 
 type AdminLog struct {
-	ID      int                   `gorm:"primaryKey;autoIncrement" json:"id"`
-	Type    string                `gorm:"not null" json:"type"`
-	Content string                `gorm:"type:varchar(10007)" json:"content"`
-	Status  int                   `gorm:"default:0" json:"status"`
-	UserID  int                   `gorm:"not null" json:"user_id"`
-	User    *patchModel.PatchUser `gorm:"-" json:"user,omitempty"`
-	Created time.Time             `gorm:"autoCreateTime" json:"created"`
-	Updated time.Time             `gorm:"autoUpdateTime" json:"updated"`
+	ID      int                   `json:"id"`
+	Type    string                `json:"type"`
+	Content string                `json:"content"`
+	Status  int                   `json:"status"`
+	UserID  int                   `json:"user_id"`
+	User    *patchModel.PatchUser `json:"user,omitempty"`
+	Created time.Time             `json:"created"`
+	Updated time.Time             `json:"updated"`
 }
-
-func (AdminLog) TableName() string { return "admin_log" }

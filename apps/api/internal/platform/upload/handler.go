@@ -35,7 +35,7 @@ type Quota struct {
 func (h *Handler) Quota(c fiber.Ctx) error {
 	user := middleware.MustGetUser(c)
 	tier := h.tiers.For(c)
-	used, err := h.svc.DailyUsed(user.ID)
+	used, err := h.svc.DailyUsed(c.Context(), user.ID)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -48,7 +48,7 @@ type TierSettingView struct {
 }
 
 func (h *Handler) GetTierSetting(c fiber.Ctx) error {
-	return response.OK(c, TierSettingView{Tiers: h.tiers.Load(), MaxFileCapGiB: MaxFileCapGiB})
+	return response.OK(c, TierSettingView{Tiers: h.tiers.Load(c.Context()), MaxFileCapGiB: MaxFileCapGiB})
 }
 
 func (h *Handler) SetTierSetting(c fiber.Ctx) error {
@@ -59,10 +59,10 @@ func (h *Handler) SetTierSetting(c fiber.Ctx) error {
 	if err := req.Tiers.Validate(); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	if err := h.tiers.Save(req.Tiers, middleware.MustGetUser(c).ID); err != nil {
+	if err := h.tiers.Save(c.Context(), req.Tiers, middleware.MustGetUser(c).ID); err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
-	return response.OK(c, TierSettingView{Tiers: h.tiers.Load(), MaxFileCapGiB: MaxFileCapGiB})
+	return response.OK(c, TierSettingView{Tiers: h.tiers.Load(c.Context()), MaxFileCapGiB: MaxFileCapGiB})
 }
 
 var uploadWording = map[upstream.Kind]string{
@@ -185,7 +185,7 @@ func (h *Handler) UploadImageService(c fiber.Ctx) error {
 		return response.Upstream(c, imageclient.ErrNotConfigured, "")
 	}
 
-	if err := h.svc.ReserveDailyImage(user.ID); err != nil {
+	if err := h.svc.ReserveDailyImage(c.Context(), user.ID); err != nil {
 		if stderrors.Is(err, errDailyImageLimit) {
 			return response.Error(c, errors.New(80008, err.Error(), fiber.StatusTooManyRequests))
 		}
@@ -194,7 +194,7 @@ func (h *Handler) UploadImageService(c fiber.Ctx) error {
 
 	result, err := h.img.Upload(c.Context(), f, fh.Filename, fh.Header.Get("Content-Type"), preset)
 	if err != nil {
-		h.svc.ReleaseDailyImage(user.ID)
+		h.svc.ReleaseDailyImage(c.Context(), user.ID)
 		return imageError(c, err)
 	}
 	return response.OK(c, result)

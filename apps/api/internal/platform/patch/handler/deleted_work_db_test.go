@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"io"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"testing"
 
@@ -18,9 +19,8 @@ import (
 	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -37,19 +37,12 @@ func deletedWorkApp(t *testing.T) *fiber.App {
 	return app
 }
 
-func deletedWorkFixture(t *testing.T) (*fiber.App, *service.PatchService, *gorm.DB) {
+func deletedWorkFixture(t *testing.T) (*fiber.App, *service.PatchService, *pgxpool.Pool) {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM patch WHERE id BETWEEN ? AND ?`, stampedPage, missingWork)
-		db.Exec(`DELETE FROM "user" WHERE id = ?`, deletedUser)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id BETWEEN $1 AND $2`, stampedPage, missingWork)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, deletedUser)
 	}
 	clean()
 	t.Cleanup(clean)
@@ -59,9 +52,7 @@ func deletedWorkFixture(t *testing.T) (*fiber.App, *service.PatchService, *gorm.
 			VALUES (1499999921, 'v-deleted-1', 1499999921, now(), '2026-10-23T08:00:00Z', 'out_of_scope')`,
 		`INSERT INTO patch (id, vndb_id, user_id, updated) VALUES (1499999922, 'v-deleted-2', 1499999921, now())`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatalf("%s: %v", q, err)
-		}
+		testdb.Exec(t, db, q)
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +70,7 @@ func deletedWorkFixture(t *testing.T) (*fiber.App, *service.PatchService, *gorm.
 	t.Cleanup(srv.Close)
 
 	gal := galgameClient.NewWithKey(srv.URL, appKey)
-	svc := service.New(repository.New(db), nil, db, nil, gal, nil, nil, nil, nil)
+	svc := service.New(repository.New(db), nil, messageRepo.New(db), nil, gal, nil, nil, nil, nil)
 	h := New(svc, gal, nil, nil, nil)
 	app := fiber.New()
 	app.Get("/patch/:id", h.GetPatch)
@@ -148,8 +139,8 @@ func TestADeletedWorkTakesNoNewResourceAndShowsNoHistory(t *testing.T) {
 	}
 
 	var res int
-	db.Raw(`INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', ?, ?, now()) RETURNING id`,
-		deletedUser, stampedPage).Scan(&res)
+	testdb.Read(t, db, &res, `INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', $1, $2, now()) RETURNING id`,
+		deletedUser, stampedPage)
 	resp, err := app.Test(httptest.NewRequest(http.MethodGet,
 		"/patch/resource/"+strconv.Itoa(res)+"/revisions?page=1&limit=10", nil))
 	if err != nil {

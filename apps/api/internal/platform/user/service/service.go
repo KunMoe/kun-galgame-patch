@@ -13,14 +13,13 @@ import (
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/galgame/enricher"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/internal/platform/user/dto"
 	"kun-galgame-patch-api/internal/platform/user/model"
 	"kun-galgame-patch-api/internal/platform/user/repository"
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/moemoepoint"
 	"kun-galgame-patch-api/pkg/userclient"
-
-	"gorm.io/gorm"
 )
 
 type UserService struct {
@@ -28,7 +27,7 @@ type UserService struct {
 	users       *userclient.Client
 	galgame     *galgameClient.Client
 	favorites   *favorite.Service
-	db          *gorm.DB
+	patches     *patchRepo.PatchRepository
 	mp          *moemoepoint.Awarder
 	comments    CommentStats
 	community   *communityclient.Client
@@ -49,13 +48,13 @@ func New(
 	users *userclient.Client,
 	galgame *galgameClient.Client,
 	favorites *favorite.Service,
-	db *gorm.DB,
+	patches *patchRepo.PatchRepository,
 	mp *moemoepoint.Awarder,
 	comments CommentStats,
 	community *communityclient.Client,
 ) *UserService {
 	return &UserService{
-		repo: repo, users: users, galgame: galgame, favorites: favorites, db: db, mp: mp, comments: comments,
+		repo: repo, users: users, galgame: galgame, favorites: favorites, patches: patches, mp: mp, comments: comments,
 		community: community, presence: repo, briefLookup: oauthBriefs{users},
 	}
 }
@@ -65,17 +64,6 @@ func (s *UserService) commentCount(ctx context.Context, userID int) int64 {
 		return 0
 	}
 	return s.comments.AuthorCounts(ctx, []int{userID})[userID]
-}
-
-type patchSummaryFinder struct{ db *gorm.DB }
-
-func (p patchSummaryFinder) LookupPatchesByIDs(ids []int) ([]patchModel.Patch, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	var rows []patchModel.Patch
-	err := p.db.Select("id", "vndb_id").Where("id IN ?", ids).Find(&rows).Error
-	return rows, err
 }
 
 func (s *UserService) attachPatchSummaries(ctx context.Context, resources []patchModel.PatchResource) {
@@ -94,7 +82,7 @@ func (s *UserService) attachPatchSummaries(ctx context.Context, resources []patc
 		ids = append(ids, id)
 	}
 
-	summaries := enricher.BuildPatchSummaryMap(ctx, s.galgame, patchSummaryFinder{db: s.db}, ids)
+	summaries := enricher.BuildPatchSummaryMap(ctx, s.galgame, s.patches, ids)
 	for i := range resources {
 		if sum, ok := summaries[resources[i].GalgameID]; ok {
 			cp := sum
@@ -104,7 +92,7 @@ func (s *UserService) attachPatchSummaries(ctx context.Context, resources []patc
 }
 
 func (s *UserService) cardInfo(ctx context.Context, userID int) (*dto.UserInfoResponse, *userclient.Brief, error) {
-	user, err := s.repo.FindByID(userID)
+	user, err := s.repo.FindByID(ctx, userID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("user not found")
 	}
@@ -113,8 +101,8 @@ func (s *UserService) cardInfo(ctx context.Context, userID int) (*dto.UserInfoRe
 		ID:            user.ID,
 		Moemoepoint:   user.Moemoepoint,
 		RegisterTime:  user.Created.Format(time.RFC3339),
-		PatchCount:    s.repo.CountUserPatches(userID),
-		ResourceCount: s.repo.CountUserResources(userID),
+		PatchCount:    s.repo.CountUserPatches(ctx, userID),
+		ResourceCount: s.repo.CountUserResources(ctx, userID),
 	}
 
 	b := userclient.BriefMapByInt(ctx, s.users, []int{userID})[userID]
@@ -158,7 +146,7 @@ func (s *UserService) countFavorites(ctx context.Context, userID int, token stri
 	ids, err := s.favoritePatchIDs(ctx, userID, token, isOwner)
 	if err == nil {
 		var total int64
-		total, err = s.repo.CountUserFavoritesByIDs(ids, true, contentLimit)
+		total, err = s.repo.CountUserFavoritesByIDs(ctx, ids, true, contentLimit)
 		if err == nil {
 			return total
 		}
@@ -192,12 +180,12 @@ func (s *UserService) SearchUsers(ctx context.Context, query string, limit int) 
 	return out, nil
 }
 
-func (s *UserService) CheckIn(userID int) (int, error) {
-	affected, err := s.repo.CheckIn(userID)
+func (s *UserService) CheckIn(ctx context.Context, userID int) (int, error) {
+	first, err := s.repo.CheckIn(ctx, userID)
 	if err != nil {
 		return 0, err
 	}
-	if affected == 0 {
+	if !first {
 		return 0, fmt.Errorf("already checked in today")
 	}
 
@@ -265,12 +253,12 @@ func parseRef(ref string) (kind string, id int) {
 	return k, id
 }
 
-func (s *UserService) GetUserPatches(userID, page, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
-	return s.repo.GetUserPatches(userID, (page-1)*limit, limit, includeEmpty, contentLimit)
+func (s *UserService) GetUserPatches(ctx context.Context, userID, page, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
+	return s.repo.GetUserPatches(ctx, userID, (page-1)*limit, limit, includeEmpty, contentLimit)
 }
 
 func (s *UserService) GetUserResources(ctx context.Context, userID, page, limit int) ([]patchModel.PatchResource, int64, error) {
-	rs, total, err := s.repo.GetUserResources(userID, (page-1)*limit, limit)
+	rs, total, err := s.repo.GetUserResources(ctx, userID, (page-1)*limit, limit)
 	if err != nil {
 		return rs, total, err
 	}
@@ -294,7 +282,7 @@ func (s *UserService) GetUserFavorites(ctx context.Context, userID int, token st
 	if err != nil {
 		return nil, 0, err
 	}
-	return s.repo.GetUserFavoritesByIDs(ids, (page-1)*limit, limit, includeEmpty, contentLimit)
+	return s.repo.GetUserFavoritesByIDs(ctx, ids, (page-1)*limit, limit, includeEmpty, contentLimit)
 }
 
 // favoritePatchIDs is the pages of this site that the reader's view of the
@@ -311,7 +299,7 @@ func (s *UserService) favoritePatchIDs(ctx context.Context, userID int, token st
 			candidates = append(candidates, int(w))
 		}
 	}
-	here, err := s.repo.ExistingPatchIDs(candidates)
+	here, err := s.patches.ExistingPatchIDs(ctx, candidates)
 	if err != nil {
 		return nil, err
 	}
@@ -324,8 +312,8 @@ func (s *UserService) favoritePatchIDs(ctx context.Context, userID int, token st
 	return ids, nil
 }
 
-func (s *UserService) GetUserContributions(userID, page, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
-	return s.repo.GetUserContributions(userID, (page-1)*limit, limit, includeEmpty, contentLimit)
+func (s *UserService) GetUserContributions(ctx context.Context, userID, page, limit int, includeEmpty bool, contentLimit string) ([]patchModel.Patch, int64, error) {
+	return s.repo.GetUserContributions(ctx, userID, (page-1)*limit, limit, includeEmpty, contentLimit)
 }
 
 func (s *UserService) attachResourceUsers(ctx context.Context, rs []patchModel.PatchResource) {

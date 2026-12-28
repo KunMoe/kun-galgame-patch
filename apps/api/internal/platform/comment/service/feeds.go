@@ -171,7 +171,7 @@ func (s *Service) renderFeed(ctx context.Context, rows []communityclient.AuthorP
 		refs = append(refs, anchor.Ref{Kind: row.Thread.AnchorKind, ID: row.Thread.AnchorID})
 		uids = append(uids, int(row.Post.AuthorID))
 	}
-	targets, err := s.anchors.Resolve(refs)
+	targets, err := s.anchors.Resolve(ctx, refs)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +278,7 @@ func (s *Service) PatchIDsForRefs(ctx context.Context, ids []int) map[int]int {
 	if len(ids) == 0 {
 		return out
 	}
-	legacy := s.repo.MapByLegacyIDs(ids)
+	legacy := s.repo.MapByLegacyIDs(ctx, ids)
 	remaining := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		if row, ok := legacy[id]; ok {
@@ -299,7 +299,7 @@ func (s *Service) PatchIDsForRefs(ctx context.Context, ids []int) map[int]int {
 	for _, row := range resolved.Posts {
 		refs = append(refs, anchor.Ref{Kind: row.Thread.AnchorKind, ID: row.Thread.AnchorID})
 	}
-	targets, err := s.anchors.Resolve(refs)
+	targets, err := s.anchors.Resolve(ctx, refs)
 	if err != nil {
 		communityclient.LogDegraded(ctx, "comment: moemoepoint ref anchors failed (best-effort)", err)
 		return out

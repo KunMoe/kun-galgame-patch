@@ -1,43 +1,20 @@
 package rating
 
 import (
+	"context"
 	stderrors "errors"
-	"time"
 
-	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/rating/sqlcgen"
 	"kun-galgame-patch-api/pkg/catalogv2"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var ErrNotFound = stderrors.New("rating not found")
 
-type Row struct {
-	ID                     int64
-	WorkID                 int64
-	UserID                 int
-	Overall                int
-	Art                    *int
-	Story                  *int
-	Music                  *int
-	Character              *int
-	Route                  *int
-	System                 *int
-	Voice                  *int
-	ReplayValue            *int
-	Recommend              string
-	SpoilerLevel           string
-	ShortSummary           string
-	ShortSummaryHTML       string
-	ShortSummaryText       string
-	ShortSummaryHasSpoiler bool
-	AuthorState            *string
-	AuthorCompletion       *string
-	ClientID               string
-	Site                   string
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
-}
+type Row = sqlcgen.GalgameRating
 
 func rowOf(r *catalogv2.UserRating) Row {
 	a := r.Aspects
@@ -58,117 +35,71 @@ func rowOf(r *catalogv2.UserRating) Row {
 }
 
 type Store struct {
-	db *gorm.DB
+	pool *pgxpool.Pool
+	q    *sqlcgen.Queries
 }
 
-func NewStore(db *gorm.DB) *Store {
-	return &Store{db: db}
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool, q: sqlcgen.New(pool)}
 }
-
-const ratingColumns = `id, work_id, user_id, overall, art, story, music, "character", route, "system",
-	voice, replay_value, recommend, spoiler_level, short_summary, short_summary_html,
-	short_summary_text, short_summary_has_spoiler, author_state, author_completion,
-	client_id, site, created_at, updated_at`
 
 // Mirror writes NextMoe's copy of one rating and reports whether anything
 // changed. An unchanged row is not rewritten: every drain replays the partial
 // page after its cursor, and the write-through after a save replays it again.
 // Another id on the same (user, work) is a rating that was replaced and whose
 // deletion has not reached the feed yet.
-func (s *Store) Mirror(r *catalogv2.UserRating) (bool, error) {
+func (s *Store) Mirror(ctx context.Context, r *catalogv2.UserRating) (bool, error) {
 	row := rowOf(r)
 	changed := false
-	err := s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`DELETE FROM galgame_rating WHERE user_id = ? AND work_id = ? AND id <> ?`,
-			row.UserID, row.WorkID, row.ID).Error; err != nil {
+	err := database.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := q.DeleteReplacedRating(ctx, sqlcgen.DeleteReplacedRatingParams{
+			UserID: row.UserID, WorkID: row.WorkID, ID: row.ID,
+		}); err != nil {
 			return err
 		}
-		res := tx.Exec(`
-			INSERT INTO galgame_rating (`+ratingColumns+`)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (id) DO UPDATE SET
-				work_id = EXCLUDED.work_id, user_id = EXCLUDED.user_id, overall = EXCLUDED.overall,
-				art = EXCLUDED.art, story = EXCLUDED.story, music = EXCLUDED.music,
-				"character" = EXCLUDED."character", route = EXCLUDED.route, "system" = EXCLUDED."system",
-				voice = EXCLUDED.voice, replay_value = EXCLUDED.replay_value,
-				recommend = EXCLUDED.recommend, spoiler_level = EXCLUDED.spoiler_level,
-				short_summary = EXCLUDED.short_summary, short_summary_html = EXCLUDED.short_summary_html,
-				short_summary_text = EXCLUDED.short_summary_text,
-				short_summary_has_spoiler = EXCLUDED.short_summary_has_spoiler,
-				author_state = EXCLUDED.author_state,
-				author_completion = EXCLUDED.author_completion, client_id = EXCLUDED.client_id,
-				site = EXCLUDED.site, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
-			WHERE (galgame_rating.work_id, galgame_rating.user_id, galgame_rating.overall,
-				galgame_rating.art, galgame_rating.story, galgame_rating.music, galgame_rating."character",
-				galgame_rating.route, galgame_rating."system", galgame_rating.voice, galgame_rating.replay_value,
-				galgame_rating.recommend, galgame_rating.spoiler_level, galgame_rating.short_summary,
-				galgame_rating.short_summary_html, galgame_rating.short_summary_text,
-				galgame_rating.short_summary_has_spoiler, galgame_rating.author_state,
-				galgame_rating.author_completion, galgame_rating.client_id, galgame_rating.site, galgame_rating.created_at, galgame_rating.updated_at)
-			IS DISTINCT FROM (EXCLUDED.work_id, EXCLUDED.user_id, EXCLUDED.overall,
-				EXCLUDED.art, EXCLUDED.story, EXCLUDED.music, EXCLUDED."character",
-				EXCLUDED.route, EXCLUDED."system", EXCLUDED.voice, EXCLUDED.replay_value,
-				EXCLUDED.recommend, EXCLUDED.spoiler_level, EXCLUDED.short_summary,
-				EXCLUDED.short_summary_html, EXCLUDED.short_summary_text,
-				EXCLUDED.short_summary_has_spoiler, EXCLUDED.author_state,
-				EXCLUDED.author_completion, EXCLUDED.client_id, EXCLUDED.site, EXCLUDED.created_at, EXCLUDED.updated_at)`,
-			row.ID, row.WorkID, row.UserID, row.Overall,
-			row.Art, row.Story, row.Music, row.Character, row.Route, row.System, row.Voice, row.ReplayValue,
-			row.Recommend, row.SpoilerLevel, row.ShortSummary,
-			row.ShortSummaryHTML, row.ShortSummaryText, row.ShortSummaryHasSpoiler,
-			row.AuthorState, row.AuthorCompletion,
-			row.ClientID, row.Site, row.CreatedAt, row.UpdatedAt)
-		changed = res.RowsAffected > 0
-		return res.Error
+		n, err := q.MirrorRating(ctx, mirrorParams(row))
+		changed = n > 0
+		return err
 	})
 	return changed, err
 }
 
-func (s *Store) Drop(id int64) (bool, error) {
-	res := s.db.Exec(`DELETE FROM galgame_rating WHERE id = ?`, id)
-	return res.RowsAffected > 0, res.Error
-}
-
-func (s *Store) DropUserWork(userID int, workID int64) error {
-	return s.db.Exec(`DELETE FROM galgame_rating WHERE user_id = ? AND work_id = ?`, userID, workID).Error
-}
-
-func (s *Store) Get(id int64) (Row, error) {
-	var rows []Row
-	if err := s.db.Raw(`SELECT `+ratingColumns+` FROM galgame_rating WHERE id = ?`, id).Scan(&rows).Error; err != nil {
-		return Row{}, err
+func mirrorParams(r Row) sqlcgen.MirrorRatingParams {
+	return sqlcgen.MirrorRatingParams{
+		ID: r.ID, WorkID: r.WorkID, UserID: r.UserID, Overall: r.Overall,
+		Art: r.Art, Story: r.Story, Music: r.Music, Character: r.Character,
+		Route: r.Route, System: r.System, Voice: r.Voice, ReplayValue: r.ReplayValue,
+		Recommend: r.Recommend, SpoilerLevel: r.SpoilerLevel, ShortSummary: r.ShortSummary,
+		ShortSummaryHTML: r.ShortSummaryHTML, ShortSummaryText: r.ShortSummaryText,
+		ShortSummaryHasSpoiler: r.ShortSummaryHasSpoiler,
+		AuthorState:            r.AuthorState, AuthorCompletion: r.AuthorCompletion,
+		ClientID: r.ClientID, Site: r.Site, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
-	if len(rows) == 0 {
+}
+
+func (s *Store) Drop(ctx context.Context, id int64) (bool, error) {
+	n, err := s.q.DeleteRating(ctx, id)
+	return n > 0, err
+}
+
+func (s *Store) DropUserWork(ctx context.Context, userID int, workID int64) error {
+	return s.q.DeleteUserWorkRating(ctx, sqlcgen.DeleteUserWorkRatingParams{UserID: userID, WorkID: workID})
+}
+
+func (s *Store) Get(ctx context.Context, id int64) (Row, error) {
+	row, err := s.q.GetRating(ctx, id)
+	if stderrors.Is(err, pgx.ErrNoRows) {
 		return Row{}, ErrNotFound
 	}
-	return rows[0], nil
+	return row, err
 }
 
-func (s *Store) ListByWork(workID int64, offset, limit int) ([]Row, int64, error) {
-	var total int64
-	if err := s.db.Raw(`SELECT COUNT(*) FROM galgame_rating WHERE work_id = ?`, workID).Scan(&total).Error; err != nil {
-		return nil, 0, err
+func (s *Store) ListByWork(ctx context.Context, workID int64, offset, limit int) ([]Row, int64, error) {
+	total, err := s.q.CountWorkRatings(ctx, workID)
+	if err != nil || total == 0 {
+		return []Row{}, 0, err
 	}
-	rows := []Row{}
-	if total == 0 {
-		return rows, 0, nil
-	}
-	err := s.db.Raw(`SELECT `+ratingColumns+` FROM galgame_rating WHERE work_id = ?
-		ORDER BY created_at DESC, id DESC OFFSET ? LIMIT ?`, workID, offset, limit).Scan(&rows).Error
+	rows, err := s.q.ListWorkRatings(ctx, sqlcgen.ListWorkRatingsParams{WorkID: workID, PageOffset: offset, PageLimit: limit})
 	return rows, total, err
-}
-
-func (s *Store) PatchRows(ids []int) (map[int]patchModel.Patch, error) {
-	out := make(map[int]patchModel.Patch, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
-	var rows []patchModel.Patch
-	if err := s.db.Where("id IN ?", ids).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	for _, p := range rows {
-		out[p.ID] = p
-	}
-	return out, nil
 }

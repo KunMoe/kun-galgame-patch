@@ -133,7 +133,7 @@ func (p *Pusher) RunPresentationsOnce(ctx context.Context) (int, error) {
 
 	refs := make([]anchorRef, len(claims))
 	for i, c := range claims {
-		refs[i] = c.anchorRef()
+		refs[i] = refOf(c)
 	}
 	current, err := p.resolver.presentations(ctx, refs)
 	if err != nil {

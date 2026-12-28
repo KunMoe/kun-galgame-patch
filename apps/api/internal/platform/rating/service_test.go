@@ -54,22 +54,22 @@ type fakeStore struct {
 	droppedWorks []int64
 }
 
-func (f *fakeStore) Mirror(r *catalogv2.UserRating) (bool, error) {
+func (f *fakeStore) Mirror(_ context.Context, r *catalogv2.UserRating) (bool, error) {
 	f.mirrored = append(f.mirrored, r.ID)
 	return true, nil
 }
 
-func (f *fakeStore) Drop(id int64) (bool, error) {
+func (f *fakeStore) Drop(_ context.Context, id int64) (bool, error) {
 	f.dropped = append(f.dropped, id)
 	return true, nil
 }
 
-func (f *fakeStore) DropUserWork(_ int, workID int64) error {
+func (f *fakeStore) DropUserWork(_ context.Context, _ int, workID int64) error {
 	f.droppedWorks = append(f.droppedWorks, workID)
 	return nil
 }
 
-func (f *fakeStore) Get(id int64) (Row, error) {
+func (f *fakeStore) Get(_ context.Context, id int64) (Row, error) {
 	r, ok := f.rows[id]
 	if !ok {
 		return Row{}, ErrNotFound
@@ -77,7 +77,7 @@ func (f *fakeStore) Get(id int64) (Row, error) {
 	return r, nil
 }
 
-func (f *fakeStore) ListByWork(workID int64, _, _ int) ([]Row, int64, error) {
+func (f *fakeStore) ListByWork(_ context.Context, workID int64, _, _ int) ([]Row, int64, error) {
 	var rows []Row
 	for _, r := range f.rows {
 		if r.WorkID == workID {

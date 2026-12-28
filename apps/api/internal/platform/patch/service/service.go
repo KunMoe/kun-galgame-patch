@@ -9,10 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/infrastructure/markdown"
-	authModel "kun-galgame-patch-api/internal/platform/auth/model"
 	"kun-galgame-patch-api/internal/platform/favorite"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/internal/platform/patch/repository"
 	settingService "kun-galgame-patch-api/internal/platform/setting/service"
@@ -21,8 +22,7 @@ import (
 	"kun-galgame-patch-api/pkg/userclient"
 	"kun-galgame-patch-api/pkg/utils"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -32,13 +32,13 @@ var (
 )
 
 type AuditLogger interface {
-	CreateLog(actorID int, action string, data any) error
+	CreateLog(ctx context.Context, actorID int, action string, data any) error
 }
 
 type PatchService struct {
 	repo      *repository.PatchRepository
 	setting   *settingService.Service
-	db        *gorm.DB
+	messages  *messageRepo.MessageRepository
 	art       *artifactclient.Client
 	galgame   *galgameClient.Client
 	favorites *favorite.Service
@@ -47,8 +47,8 @@ type PatchService struct {
 	audit     AuditLogger
 }
 
-func New(repo *repository.PatchRepository, setting *settingService.Service, db *gorm.DB, art *artifactclient.Client, galgame *galgameClient.Client, favorites *favorite.Service, users *userclient.Client, mp *moemoepoint.Awarder, audit AuditLogger) *PatchService {
-	return &PatchService{repo: repo, setting: setting, db: db, art: art, galgame: galgame, favorites: favorites, users: users, mp: mp, audit: audit}
+func New(repo *repository.PatchRepository, setting *settingService.Service, messages *messageRepo.MessageRepository, art *artifactclient.Client, galgame *galgameClient.Client, favorites *favorite.Service, users *userclient.Client, mp *moemoepoint.Awarder, audit AuditLogger) *PatchService {
+	return &PatchService{repo: repo, setting: setting, messages: messages, art: art, galgame: galgame, favorites: favorites, users: users, mp: mp, audit: audit}
 }
 
 func (s *PatchService) CreatePatchByGalgameID(ctx context.Context, userID, galgameID int) (int, error) {
@@ -74,7 +74,7 @@ func (s *PatchService) CreatePatchByGalgameID(ctx context.Context, userID, galga
 }
 
 func (s *PatchService) createPatchRow(ctx context.Context, userID, galgameID int, vndbID string) (int, error) {
-	if existing, _ := s.repo.GetPatchDetail(galgameID); existing != nil && existing.ID != 0 {
+	if existing, err := s.repo.GetPatch(ctx, galgameID); err == nil {
 		if existing.IsStub {
 			return s.adoptStub(ctx, userID, galgameID)
 		}
@@ -86,67 +86,20 @@ func (s *PatchService) createPatchRow(ctx context.Context, userID, galgameID int
 		releaseDate = utils.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
 	}
 
-	var patchID int
-	txErr := s.db.Transaction(func(tx *gorm.DB) error {
-		p := &model.Patch{
-			ID:          galgameID,
-			VndbID:      vndbID,
-			UserID:      userID,
-			ReleaseDate: releaseDate,
-		}
-		if err := tx.Create(p).Error; err != nil {
-			return fmt.Errorf("创建 patch 失败: %w", err)
-		}
-		patchID = p.ID
-
-		if err := tx.Create(&model.UserPatchContributeRelation{
-			UserID: userID, GalgameID: p.ID,
-		}).Error; err != nil {
-			return fmt.Errorf("登记 contributor 失败: %w", err)
-		}
-		if err := tx.Model(&model.Patch{}).Where("id = ?", p.ID).
-			UpdateColumn("contribute_count", gorm.Expr("contribute_count + 1")).Error; err != nil {
-			return fmt.Errorf("更新 contribute_count 失败: %w", err)
-		}
-		return nil
-	})
-	if txErr != nil {
-		return 0, txErr
+	if err := s.repo.CreatePatch(ctx, &model.Patch{
+		ID: galgameID, VndbID: vndbID, UserID: userID, ReleaseDate: releaseDate,
+	}); err != nil {
+		return 0, fmt.Errorf("创建 patch 失败: %w", err)
 	}
 	go s.mp.Award(context.Background(), userID, 3, "content_approved",
-		fmt.Sprintf("galgame:%d", patchID), fmt.Sprintf("moyu:patch_create:%d", patchID))
-	return patchID, nil
+		fmt.Sprintf("galgame:%d", galgameID), fmt.Sprintf("moyu:patch_create:%d", galgameID))
+	return galgameID, nil
 }
 
 func (s *PatchService) adoptStub(ctx context.Context, userID, galgameID int) (int, error) {
-	var adopted bool
-	txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&model.Patch{}).
-			Where("id = ? AND is_stub = ?", galgameID, true).
-			Updates(map[string]any{"user_id": userID, "is_stub": false})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return nil
-		}
-		adopted = true
-
-		rel := model.UserPatchContributeRelation{UserID: userID, GalgameID: galgameID}
-		cr := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rel)
-		if cr.Error != nil {
-			return cr.Error
-		}
-		if cr.RowsAffected > 0 {
-			if err := tx.Model(&model.Patch{}).Where("id = ?", galgameID).
-				UpdateColumn("contribute_count", gorm.Expr("contribute_count + 1")).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if txErr != nil {
-		return 0, txErr
+	adopted, err := s.repo.AdoptStub(ctx, galgameID, userID)
+	if err != nil {
+		return 0, err
 	}
 	if adopted {
 		go s.mp.Award(context.Background(), userID, 3, "content_approved",
@@ -156,23 +109,19 @@ func (s *PatchService) adoptStub(ctx context.Context, userID, galgameID int) (in
 }
 
 func (s *PatchService) GetPatch(ctx context.Context, id int) (*model.Patch, error) {
-	return s.repo.GetPatchDetail(id)
+	return s.repo.GetPatch(ctx, id)
 }
 
-func (s *PatchService) GetPatchesByIDs(ids []int) ([]model.Patch, error) {
-	return s.repo.GetPatchesByIDs(ids)
-}
-
-func (s *PatchService) GetPatchDetail(ctx context.Context, id int) (*model.Patch, error) {
-	return s.repo.GetPatchDetail(id)
+func (s *PatchService) GetPatchesByIDs(ctx context.Context, ids []int) ([]model.Patch, error) {
+	return s.repo.ListPatches(ctx, ids)
 }
 
 func (s *PatchService) ensureLocalPatch(ctx context.Context, id, actorID int) (*model.Patch, error) {
-	patch, err := s.repo.GetPatchDetail(id)
+	patch, err := s.repo.GetPatch(ctx, id)
 	if err == nil {
 		return patch, nil
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 
@@ -196,67 +145,36 @@ func (s *PatchService) ensureLocalPatch(ctx context.Context, id, actorID int) (*
 		vndb = fmt.Sprintf("wiki-%d", id)
 	}
 
-	row := &model.Patch{ID: id, VndbID: vndb, UserID: actorID, IsStub: true}
-	if row.UserID > 0 {
-		if uErr := s.db.WithContext(ctx).
-			Clauses(clause.OnConflict{DoNothing: true}).
-			Create(&authModel.User{ID: row.UserID}).Error; uErr != nil {
-			return nil, uErr
-		}
+	if err := s.repo.CreateStub(ctx, id, vndb, actorID); err != nil {
+		return nil, err
 	}
-	if cErr := s.db.WithContext(ctx).
-		Clauses(clause.OnConflict{DoNothing: true}).
-		Create(row).Error; cErr != nil {
-		return nil, cErr
-	}
-	return s.repo.GetPatchDetail(id)
+	return s.repo.GetPatch(ctx, id)
 }
 
-func (s *PatchService) RegisterClaimedGalgame(userID, galgameID int, vndbID string) (int, error) {
+func (s *PatchService) RegisterClaimedGalgame(ctx context.Context, userID, galgameID int, vndbID string) (int, error) {
 	if galgameID <= 0 {
 		return 0, fmt.Errorf("invalid galgame id")
 	}
-	if existing, _ := s.repo.GetPatchByID(galgameID); existing != nil && existing.ID != 0 {
-		s.TouchResourceUpdateTime(galgameID)
-		return existing.ID, nil
+	if _, err := s.repo.GetPatch(ctx, galgameID); err == nil {
+		s.TouchResourceUpdateTime(ctx, galgameID)
+		return galgameID, nil
 	}
-
-	var patchID int
-	txErr := s.db.Transaction(func(tx *gorm.DB) error {
-		p := &model.Patch{ID: galgameID, VndbID: vndbID, UserID: userID}
-		if err := tx.Create(p).Error; err != nil {
-			return fmt.Errorf("创建 patch 失败: %w", err)
-		}
-		patchID = p.ID
-
-		if err := tx.Create(&model.UserPatchContributeRelation{
-			UserID: userID, GalgameID: p.ID,
-		}).Error; err != nil {
-			return fmt.Errorf("登记 contributor 失败: %w", err)
-		}
-		if err := tx.Model(&model.Patch{}).Where("id = ?", p.ID).
-			UpdateColumn("contribute_count", gorm.Expr("contribute_count + 1")).Error; err != nil {
-			return fmt.Errorf("更新 contribute_count 失败: %w", err)
-		}
-		return nil
-	})
-	if txErr != nil {
-		return 0, txErr
+	if err := s.repo.CreatePatch(ctx, &model.Patch{ID: galgameID, VndbID: vndbID, UserID: userID}); err != nil {
+		return 0, fmt.Errorf("创建 patch 失败: %w", err)
 	}
 	go s.mp.Award(context.Background(), userID, 3, "content_approved",
-		fmt.Sprintf("galgame:%d", patchID), fmt.Sprintf("moyu:claim:%d", patchID))
-	return patchID, nil
+		fmt.Sprintf("galgame:%d", galgameID), fmt.Sprintf("moyu:claim:%d", galgameID))
+	return galgameID, nil
 }
 
-func (s *PatchService) DB() *gorm.DB { return s.db }
-
-func (s *PatchService) TouchResourceUpdateTime(gid int) {
-	s.db.Model(&model.Patch{}).Where("id = ?", gid).
-		Update("resource_update_time", time.Now())
+func (s *PatchService) TouchResourceUpdateTime(ctx context.Context, gid int) {
+	if err := s.repo.TouchResourceUpdateTime(ctx, gid); err != nil {
+		slog.Warn("touch resource_update_time failed", "patch_id", gid, "error", err)
+	}
 }
 
 func (s *PatchService) UpdatePatch(ctx context.Context, id, userID int, isPrivileged bool, vndbID string) error {
-	existing, err := s.repo.GetPatchByID(id)
+	existing, err := s.repo.GetPatch(ctx, id)
 	if err != nil {
 		return fmt.Errorf("patch not found")
 	}
@@ -272,15 +190,14 @@ func (s *PatchService) UpdatePatch(ctx context.Context, id, userID int, isPrivil
 		return fmt.Errorf("鲲 Galgame 论坛数据中不存在 vndb_id=%s 的游戏", vndbID)
 	}
 	if galgameID != existing.ID {
-		return fmt.Errorf("不允许把 patch (id=%d) 重绑到不同的 galgame (id=%d) — 请运行 cmd/remap-patch-ids 完整迁移", existing.ID, galgameID)
+		return fmt.Errorf("不允许把 patch (id=%d) 重绑到不同的 galgame (id=%d)", existing.ID, galgameID)
 	}
 
-	return s.db.Model(&model.Patch{}).Where("id = ?", id).
-		Update("vndb_id", vndbID).Error
+	return s.repo.SetVndbID(ctx, id, vndbID)
 }
 
-func (s *PatchService) DeletePatch(id, userID int, isAdmin bool) error {
-	patch, err := s.repo.GetPatchByID(id)
+func (s *PatchService) DeletePatch(ctx context.Context, id, userID int, isAdmin bool) error {
+	patch, err := s.repo.GetPatch(ctx, id)
 	if err != nil {
 		return fmt.Errorf("patch not found")
 	}
@@ -288,20 +205,20 @@ func (s *PatchService) DeletePatch(id, userID int, isAdmin bool) error {
 		return fmt.Errorf("no permission to delete this patch")
 	}
 
-	uuids, uErr := s.repo.GetPatchLiveArtifactUUIDs(id)
+	uuids, uErr := s.repo.ListArtifactUUIDs(ctx, id)
 	if uErr != nil {
 		slog.Warn("DeletePatch: failed to enumerate artifact_uuids for cleanup", "patch_id", id, "error", uErr)
 		uuids = nil
 	}
 
-	if err := s.repo.DeletePatch(id); err != nil {
+	if err := s.repo.DeletePatch(ctx, id); err != nil {
 		return err
 	}
 
 	if len(uuids) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		s.SoftDeleteArtifacts(ctx, uuids)
+		s.SoftDeleteArtifacts(cleanupCtx, uuids)
 	}
 	return nil
 }
@@ -317,16 +234,20 @@ func (s *PatchService) SoftDeleteArtifacts(ctx context.Context, uuids []string) 
 	}
 }
 
-func (s *PatchService) IncrementView(id int) error {
-	return s.repo.IncrementView(id)
+func (s *PatchService) IncrementView(ctx context.Context, id int) error {
+	return s.repo.IncrementView(ctx, id)
 }
 
 func (s *PatchService) GetRandomPatchID(ctx context.Context, contentLimit string, includeEmpty bool) (int, error) {
 	if contentLimit == "" {
-		return s.repo.GetRandomPatchID(includeEmpty)
+		ids, err := s.repo.RandomPatchIDs(ctx, 1, includeEmpty)
+		if err != nil || len(ids) == 0 {
+			return 0, err
+		}
+		return ids[0], nil
 	}
 	const sampleSize = 60
-	ids, err := s.repo.GetRandomPatchIDs(sampleSize, includeEmpty)
+	ids, err := s.repo.RandomPatchIDs(ctx, sampleSize, includeEmpty)
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
@@ -335,35 +256,35 @@ func (s *PatchService) GetRandomPatchID(ctx context.Context, contentLimit string
 		return 0, bErr
 	}
 	if len(briefs) == 0 {
-		return 0, gorm.ErrRecordNotFound
+		return 0, pgx.ErrNoRows
 	}
 	return briefs[rand.Intn(len(briefs))].ID, nil
 }
 
-func (s *PatchService) GetResourcePatchID(resourceID int) (int, error) {
-	return s.repo.GetResourcePatchID(resourceID)
+func (s *PatchService) GetResourcePatchID(ctx context.Context, resourceID int) (int, error) {
+	return s.repo.GetResourcePatchID(ctx, resourceID)
 }
 
 func (s *PatchService) GetResources(ctx context.Context, patchID, currentUID int) ([]model.PatchResource, error) {
-	resources, err := s.repo.GetResources(patchID)
+	resources, err := s.repo.ListResources(ctx, patchID)
 	if err != nil {
 		return resources, err
 	}
 	model.RenderResourceNotes(resources)
-	if err := s.repo.MarkAwaitingPassword(resources); err != nil {
+	if err := s.repo.MarkAwaitingPassword(ctx, resources); err != nil {
 		slog.Warn("GetResources: reading normalize failures failed", "patch_id", patchID, "error", err)
 	}
 	attachUsersToResources(ctx, s.users, resources)
-	s.markResourceLiked(currentUID, resources)
-	s.markResourceFavorited(currentUID, resources)
+	s.markResourceLiked(ctx, currentUID, resources)
+	s.markResourceFavorited(ctx, currentUID, resources)
 	return resources, nil
 }
 
-func (s *PatchService) ReorderResources(actorID, patchID int, resourceIDs []int) error {
-	if err := s.repo.SetResourceOrder(patchID, resourceIDs); err != nil {
+func (s *PatchService) ReorderResources(ctx context.Context, actorID, patchID int, resourceIDs []int) error {
+	if err := s.repo.SetResourceOrder(ctx, patchID, resourceIDs); err != nil {
 		return err
 	}
-	if err := s.audit.CreateLog(actorID, "reorderResources", map[string]any{
+	if err := s.audit.CreateLog(ctx, actorID, "reorderResources", map[string]any{
 		"patch_id":     patchID,
 		"resource_ids": resourceIDs,
 	}); err != nil {
@@ -372,7 +293,7 @@ func (s *PatchService) ReorderResources(actorID, patchID int, resourceIDs []int)
 	return nil
 }
 
-func (s *PatchService) markResourceLiked(currentUID int, rs []model.PatchResource) {
+func (s *PatchService) markResourceLiked(ctx context.Context, currentUID int, rs []model.PatchResource) {
 	if currentUID == 0 || len(rs) == 0 {
 		return
 	}
@@ -380,7 +301,7 @@ func (s *PatchService) markResourceLiked(currentUID int, rs []model.PatchResourc
 	for _, r := range rs {
 		ids = append(ids, r.ID)
 	}
-	liked, err := s.repo.GetLikedResourceIDs(currentUID, ids)
+	liked, err := s.repo.LikedResourceIDs(ctx, currentUID, ids)
 	if err != nil {
 		return
 	}
@@ -393,7 +314,7 @@ func (s *PatchService) markResourceLiked(currentUID int, rs []model.PatchResourc
 	}
 }
 
-func (s *PatchService) markResourceFavorited(currentUID int, rs []model.PatchResource) {
+func (s *PatchService) markResourceFavorited(ctx context.Context, currentUID int, rs []model.PatchResource) {
 	if currentUID == 0 || len(rs) == 0 {
 		return
 	}
@@ -401,7 +322,7 @@ func (s *PatchService) markResourceFavorited(currentUID int, rs []model.PatchRes
 	for _, r := range rs {
 		ids = append(ids, r.ID)
 	}
-	favorited, err := s.repo.GetFavoritedResourceIDs(currentUID, ids)
+	favorited, err := s.repo.FavoritedResourceIDs(ctx, currentUID, ids)
 	if err != nil {
 		return
 	}
@@ -428,8 +349,8 @@ func attachUsersToResources(ctx context.Context, users *userclient.Client, rs []
 	}
 }
 
-func (s *PatchService) ResourceCoverage(galgameID int) (repository.ResourceCoverage, error) {
-	return s.repo.ResourceCoverage(galgameID)
+func (s *PatchService) ResourceCoverage(ctx context.Context, galgameID int) (repository.ResourceCoverage, error) {
+	return s.repo.ResourceCoverage(ctx, galgameID)
 }
 
 // EnsureLocalUser writes the user row the patch/patch_resource foreign keys
@@ -441,9 +362,7 @@ func (s *PatchService) EnsureLocalUser(ctx context.Context, userID int) error {
 	if userID <= 0 {
 		return fmt.Errorf("invalid user id %d", userID)
 	}
-	return s.db.WithContext(ctx).
-		Clauses(clause.OnConflict{DoNothing: true}).
-		Create(&authModel.User{ID: userID}).Error
+	return s.repo.EnsureUser(ctx, userID)
 }
 
 // EnsureArtifactReady rejects a uuid the artifact service does not hold as
@@ -496,29 +415,22 @@ func (s *PatchService) CreateResource(ctx context.Context, resource *model.Patch
 		}
 	}
 
-	if err := s.repo.CreateResource(resource); err != nil {
-		msg := err.Error()
-		if strings.Contains(msg, "idx_patch_resource_s3_key_unique") ||
-			strings.Contains(msg, "idx_patch_resource_artifact_uuid_unique") ||
-			strings.Contains(msg, "duplicate key value") {
+	if err := s.repo.CreateResource(ctx, resource); err != nil {
+		if database.IsUniqueViolation(err) {
 			return fmt.Errorf("该上传已被其它资源占用，请重新上传一次")
 		}
 		return err
 	}
 
-	s.repo.UpdateCount(resource.GalgameID, "resource_count", 1)
-	s.repo.RecalculatePatchAggregates(resource.GalgameID)
-	if err := s.repo.MarkIndexed(resource.GalgameID); err != nil {
-		slog.Warn("CreateResource: 标记 SEO 索引失败", "gid", resource.GalgameID, "error", err)
-	}
-
-	s.db.Model(&model.Patch{}).Where("id = ?", resource.GalgameID).
-		Update("resource_update_time", time.Now())
+	s.settle(ctx, "resource_count", resource.GalgameID, s.repo.AddResourceCount(ctx, resource.GalgameID, 1))
+	s.settle(ctx, "facets", resource.GalgameID, s.repo.RecalculatePatchAggregates(ctx, resource.GalgameID))
+	s.settle(ctx, "published", resource.GalgameID, s.repo.MarkIndexed(ctx, resource.GalgameID))
+	s.TouchResourceUpdateTime(ctx, resource.GalgameID)
 
 	go s.mp.Award(context.Background(), userID, 3, "content_approved",
 		fmt.Sprintf("resource:%d", resource.ID), fmt.Sprintf("moyu:resource_publish:%d", resource.ID))
 
-	s.repo.EnsureContributor(userID, resource.GalgameID)
+	s.settle(ctx, "contributor", resource.GalgameID, s.repo.EnsureContributor(ctx, userID, resource.GalgameID))
 
 	go s.notifyFavoritedUsers(resource.GalgameID, userID)
 
@@ -534,7 +446,7 @@ func (s *PatchService) CreateResource(ctx context.Context, resource *model.Patch
 }
 
 func (s *PatchService) UpdateResource(ctx context.Context, resourceID, userID int, update *model.PatchResource, reason string, actorRole int, canEditAny bool) (*model.PatchResource, error) {
-	existing, err := s.repo.GetResourceByID(resourceID)
+	existing, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
 		return nil, fmt.Errorf("resource not found")
 	}
@@ -573,73 +485,58 @@ func (s *PatchService) UpdateResource(ctx context.Context, resourceID, userID in
 
 	galgameID := existing.GalgameID
 	changes := diffResourceFields(existing, update)
-	if err := s.db.Transaction(func(tx *gorm.DB) error {
-		if fileChanged {
-			hist := &model.PatchResourceFileHistory{
-				ResourceID:      existing.ID,
-				OldStorage:      existing.Storage,
-				OldS3Key:        existing.S3Key,
-				OldArtifactUUID: existing.ArtifactUUID,
-				OldBlake3:       existing.Blake3,
-				OldSize:         existing.Size,
-				OldContent:      existing.Content,
-				Reason:          reason,
-				ActorID:         userID,
-				ActorRole:       actorRole,
-			}
-			if err := tx.Create(hist).Error; err != nil {
-				return fmt.Errorf("write file history: %w", err)
-			}
+	edit := repository.ResourceEdit{Resource: existing}
+	if fileChanged {
+		edit.File = &model.PatchResourceFileHistory{
+			ResourceID:      existing.ID,
+			OldStorage:      existing.Storage,
+			OldS3Key:        existing.S3Key,
+			OldArtifactUUID: existing.ArtifactUUID,
+			OldBlake3:       existing.Blake3,
+			OldSize:         existing.Size,
+			OldContent:      existing.Content,
+			Reason:          reason,
+			ActorID:         userID,
+			ActorRole:       actorRole,
 		}
-
-		if len(changes) > 0 {
-			rev := &model.PatchResourceRevision{
-				ResourceID: existing.ID,
-				Action:     "updated",
-				Changes:    changes,
-				Reason:     reason,
-				ActorID:    userID,
-				ActorRole:  actorRole,
-			}
-			if err := tx.Create(rev).Error; err != nil {
-				return fmt.Errorf("write resource revision: %w", err)
-			}
+	}
+	if len(changes) > 0 {
+		edit.Revision = &model.PatchResourceRevision{
+			ResourceID: existing.ID,
+			Action:     "updated",
+			Changes:    changes,
+			Reason:     reason,
+			ActorID:    userID,
+			ActorRole:  actorRole,
 		}
+	}
+	if !fileChanged && update.Password != existing.Password {
+		edit.RequeueArtifact = existing.ArtifactUUID
+	}
 
-		// A wrong_password failure is terminal for the file, so a password the
-		// author fixes without replacing the file would otherwise never be tried.
-		if !fileChanged && update.Password != existing.Password && existing.ArtifactUUID != "" {
-			if err := tx.Exec(`DELETE FROM patch_resource_normalize
-				WHERE source_artifact_uuid = ? AND state = 'failed' AND code = 'wrong_password'`,
-				existing.ArtifactUUID).Error; err != nil {
-				return fmt.Errorf("requeue the file for normalize: %w", err)
-			}
-		}
+	existing.Storage = update.Storage
+	existing.Name = update.Name
+	existing.ModelName = update.ModelName
+	existing.Size = update.Size
+	existing.Code = update.Code
+	existing.Password = update.Password
+	existing.Note = markdown.NormalizeContentImageURLs(update.Note)
+	existing.S3Key = update.S3Key
+	existing.ArtifactUUID = update.ArtifactUUID
+	existing.Content = update.Content
+	if fileChanged {
+		// An artifact upload records no BLAKE3; keeping the column named the
+		// replaced file's bytes, on 119 live rows by 2026-10-14.
+		existing.Blake3 = ""
+		existing.ArchiveComment = ""
+	}
+	existing.Type = update.Type
+	existing.Language = update.Language
+	existing.Platform = update.Platform
 
-		existing.Storage = update.Storage
-		existing.Name = update.Name
-		existing.ModelName = update.ModelName
-		existing.Size = update.Size
-		existing.Code = update.Code
-		existing.Password = update.Password
-		existing.Note = markdown.NormalizeContentImageURLs(update.Note)
-		existing.S3Key = update.S3Key
-		existing.ArtifactUUID = update.ArtifactUUID
-		existing.Content = update.Content
-		if fileChanged {
-			// An artifact upload records no BLAKE3; keeping the column named the
-			// replaced file's bytes, on 119 live rows by 2026-10-14.
-			existing.Blake3 = ""
-			existing.ArchiveComment = ""
-		}
-		existing.Type = update.Type
-		existing.Language = update.Language
-		existing.Platform = update.Platform
-		existing.UpdateTime = time.Now()
-
-		return tx.Save(existing).Error
-	}); err != nil {
-		return nil, err
+	existing, err = s.repo.UpdateResource(ctx, edit)
+	if err != nil {
+		return nil, fmt.Errorf("update resource %d: %w", resourceID, err)
 	}
 
 	if orphanArtifactUUID != "" {
@@ -650,10 +547,8 @@ func (s *PatchService) UpdateResource(ctx context.Context, resourceID, userID in
 		}
 	}
 
-	s.repo.RecalculatePatchAggregates(galgameID)
-
-	s.db.Model(&model.Patch{}).Where("id = ?", galgameID).
-		Update("resource_update_time", time.Now())
+	s.settle(ctx, "facets", galgameID, s.repo.RecalculatePatchAggregates(ctx, galgameID))
+	s.TouchResourceUpdateTime(ctx, galgameID)
 
 	existing.NoteHTML = markdown.MustRender(existing.Note)
 	if s.users != nil {
@@ -663,14 +558,14 @@ func (s *PatchService) UpdateResource(ctx context.Context, resourceID, userID in
 	}
 
 	if fileChanged {
-		s.notifyResourceFavoritedUsers(resourceID, userID)
+		s.notifyResourceFavoritedUsers(ctx, resourceID, userID)
 	}
 	return existing, nil
 }
 
-func (s *PatchService) DeleteResource(resourceID, userID int, isPrivileged bool, reason string) error {
-	resource, err := s.repo.GetResourceByID(resourceID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+func (s *PatchService) DeleteResource(ctx context.Context, resourceID, userID int, isPrivileged bool, reason string) error {
+	resource, err := s.repo.GetResource(ctx, resourceID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrResourceNotFound
 	}
 	if err != nil {
@@ -680,22 +575,22 @@ func (s *PatchService) DeleteResource(resourceID, userID int, isPrivileged bool,
 		return fmt.Errorf("can only delete your own resources")
 	}
 
-	if err := s.repo.DeleteResource(resourceID); errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := s.repo.DeleteResource(ctx, resourceID); errors.Is(err, pgx.ErrNoRows) {
 		return ErrResourceNotFound
 	} else if err != nil {
 		return err
 	}
 
 	if resource.ArtifactUUID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := s.art.Delete(ctx, resource.ArtifactUUID); err != nil {
+		if err := s.art.Delete(cleanupCtx, resource.ArtifactUUID); err != nil {
 			slog.Warn("DeleteResource: 软删 artifact 失败", "artifact_uuid", resource.ArtifactUUID, "resource_id", resourceID, "error", err)
 		}
 	}
 
-	s.repo.UpdateCount(resource.GalgameID, "resource_count", -1)
-	s.repo.RecalculatePatchAggregates(resource.GalgameID)
+	s.settle(ctx, "resource_count", resource.GalgameID, s.repo.AddResourceCount(ctx, resource.GalgameID, -1))
+	s.settle(ctx, "facets", resource.GalgameID, s.repo.RecalculatePatchAggregates(ctx, resource.GalgameID))
 	go s.mp.Award(context.Background(), resource.UserID, -3, "content_removed",
 		fmt.Sprintf("resource:%d", resource.ID), fmt.Sprintf("moyu:resource_delete:%d", resource.ID))
 
@@ -710,22 +605,16 @@ func (s *PatchService) DeleteResource(resourceID, userID int, isPrivileged bool,
 		} else {
 			content += "如有疑问可联系管理员。"
 		}
-		if err := s.db.Table("user_message").Create(map[string]any{
-			"type":         "system",
-			"content":      content,
-			"status":       0,
-			"link":         fmt.Sprintf("/galgame/%d?tab=resource", resource.GalgameID),
-			"sender_id":    nil,
-			"recipient_id": resource.UserID,
-			"created":      time.Now(),
-			"updated":      time.Now(),
-		}).Error; err != nil {
+		if err := s.messages.Create(ctx, messageRepo.Notice{
+			Type: "system", Content: content, RecipientID: resource.UserID,
+			Link: fmt.Sprintf("/galgame/%d?tab=resource", resource.GalgameID),
+		}); err != nil {
 			slog.Warn("DeleteResource: 写资源删除通知失败",
 				"resource_id", resourceID, "owner", resource.UserID, "error", err)
 		}
 
 		if s.audit != nil && userID != 0 {
-			_ = s.audit.CreateLog(userID, "deleteResource", map[string]any{
+			_ = s.audit.CreateLog(ctx, userID, "deleteResource", map[string]any{
 				"resource_id": resource.ID,
 				"owner_id":    resource.UserID,
 				"galgame_id":  resource.GalgameID,
@@ -737,8 +626,8 @@ func (s *PatchService) DeleteResource(resourceID, userID int, isPrivileged bool,
 	return nil
 }
 
-func (s *PatchService) ToggleResourceDisable(resourceID, userID int, isPrivileged bool) (int, error) {
-	resource, err := s.repo.GetResourceByID(resourceID)
+func (s *PatchService) ToggleResourceDisable(ctx context.Context, resourceID, userID int, isPrivileged bool) (int, error) {
+	resource, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
 		return 0, fmt.Errorf("resource not found")
 	}
@@ -748,7 +637,7 @@ func (s *PatchService) ToggleResourceDisable(resourceID, userID int, isPrivilege
 	if resource.Status == 2 {
 		return 0, fmt.Errorf("resource is hidden by moderation and cannot be toggled")
 	}
-	if err := s.repo.ToggleResourceStatus(resourceID); err != nil {
+	if err := s.repo.ToggleResourceStatus(ctx, resourceID); err != nil {
 		return 0, err
 	}
 	if resource.Status == 0 {
@@ -757,16 +646,16 @@ func (s *PatchService) ToggleResourceDisable(resourceID, userID int, isPrivilege
 	return 0, nil
 }
 
-func (s *PatchService) IncrementResourceDownload(resourceID int) error {
-	resource, err := s.repo.GetResourceByID(resourceID)
+func (s *PatchService) IncrementResourceDownload(ctx context.Context, resourceID int) error {
+	resource, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
 		return fmt.Errorf("resource not found")
 	}
-	return s.repo.IncrementResourceDownload(resourceID, resource.GalgameID)
+	return s.repo.IncrementResourceDownload(ctx, resourceID, resource.GalgameID)
 }
 
-func (s *PatchService) GetResourceDownloadInfo(resourceID int) (*model.PatchResource, error) {
-	r, err := s.repo.GetResourceByID(resourceID)
+func (s *PatchService) GetResourceDownloadInfo(ctx context.Context, resourceID int) (*model.PatchResource, error) {
+	r, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
 		return nil, fmt.Errorf("resource not found")
 	}
@@ -787,36 +676,36 @@ func (s *PatchService) ResolveDownloadURL(ctx context.Context, r *model.PatchRes
 
 var ErrResourceNotFound = errors.New("resource not found")
 
-func (s *PatchService) ToggleResourceLike(resourceID, userID int) (bool, error) {
-	resource, err := s.repo.GetResourceByID(resourceID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+func (s *PatchService) ToggleResourceLike(ctx context.Context, resourceID, userID int) (bool, error) {
+	resource, err := s.repo.GetResource(ctx, resourceID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrResourceNotFound
 	}
 	if err != nil {
 		return false, err
 	}
 
-	existing, err := s.repo.FindResourceLike(userID, resourceID)
+	likeID, err := s.repo.FindResourceLike(ctx, userID, resourceID)
 	if err == nil {
-		removed, err := s.repo.DeleteResourceLike(existing.ID)
+		removed, err := s.repo.DeleteResourceLike(ctx, likeID)
 		if err != nil {
 			return false, err
 		}
 		if removed {
-			s.settleResourceLike(resource, userID, -1)
+			s.settleResourceLike(ctx, resource, userID, -1)
 		}
 		return false, nil
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
 
-	added, err := s.repo.CreateResourceLike(&model.UserPatchResourceLikeRelation{UserID: userID, ResourceID: resourceID})
+	added, err := s.repo.CreateResourceLike(ctx, userID, resourceID)
 	if err != nil {
 		return false, err
 	}
 	if added {
-		s.settleResourceLike(resource, userID, 1)
+		s.settleResourceLike(ctx, resource, userID, 1)
 		if resource.UserID != userID {
 			go s.notifyContentInteraction(userID, resource.UserID, resource.GalgameID,
 				"likeResource", fmt.Sprintf("/resource/%d", resourceID))
@@ -829,9 +718,10 @@ func (s *PatchService) ToggleResourceLike(resourceID, userID int) (bool, error) 
 // row's id, which is 0 when the insert loses a race: moyu:resource_like:0 was
 // then every resource's key, and the ledger refused it (16004) after first use.
 // Liking again after an unlike therefore awards nothing, as comment likes do.
-func (s *PatchService) settleResourceLike(resource *model.PatchResource, userID, delta int) {
-	s.db.Model(&model.PatchResource{}).Where("id = ?", resource.ID).
-		UpdateColumn("like_count", gorm.Expr("GREATEST(like_count + ?, 0)", delta))
+func (s *PatchService) settleResourceLike(ctx context.Context, resource *model.PatchResource, userID, delta int) {
+	if err := s.repo.AddResourceLikeCount(ctx, resource.ID, delta); err != nil {
+		slog.Warn("resource like_count not updated", "resource_id", resource.ID, "error", err)
+	}
 	if resource.UserID == userID {
 		return
 	}
@@ -843,22 +733,22 @@ func (s *PatchService) settleResourceLike(resource *model.PatchResource, userID,
 		fmt.Sprintf("resource:%d", resource.ID), fmt.Sprintf("moyu:%s:%d:%d", event, resource.ID, userID))
 }
 
-func (s *PatchService) ToggleResourceFavorite(resourceID, userID int) (bool, error) {
-	resource, err := s.repo.GetResourceByID(resourceID)
+func (s *PatchService) ToggleResourceFavorite(ctx context.Context, resourceID, userID int) (bool, error) {
+	resource, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
 		return false, fmt.Errorf("resource not found")
 	}
-	existing, err := s.repo.FindResourceFavorite(userID, resourceID)
+	favoriteID, err := s.repo.FindResourceFavorite(ctx, userID, resourceID)
 	if err == nil {
-		if delErr := s.repo.DeleteResourceFavorite(existing.ID); delErr != nil {
+		if delErr := s.repo.DeleteResourceFavorite(ctx, favoriteID); delErr != nil {
 			return false, delErr
 		}
 		return false, nil
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	if err := s.repo.CreateResourceFavorite(&model.UserPatchResourceFavoriteRelation{UserID: userID, ResourceID: resourceID}); err != nil {
+	if err := s.repo.CreateResourceFavorite(ctx, userID, resourceID); err != nil {
 		return false, err
 	}
 	if resource.UserID != userID {
@@ -868,8 +758,8 @@ func (s *PatchService) ToggleResourceFavorite(resourceID, userID int) (bool, err
 	return true, nil
 }
 
-func (s *PatchService) IsResourceFavorited(userID, resourceID int) bool {
-	_, err := s.repo.FindResourceFavorite(userID, resourceID)
+func (s *PatchService) IsResourceFavorited(ctx context.Context, userID, resourceID int) bool {
+	_, err := s.repo.FindResourceFavorite(ctx, userID, resourceID)
 	return err == nil
 }
 
@@ -878,8 +768,8 @@ func (s *PatchService) IsResourceFavorited(userID, resourceID int) bool {
 // since the cutover; see service/folders.go. The table is frozen as rollback
 // material and read by nothing.
 
-func (s *PatchService) GetContributorIDs(patchID int) ([]int, error) {
-	return s.repo.GetContributorIDs(patchID)
+func (s *PatchService) GetContributorIDs(ctx context.Context, patchID int) ([]int, error) {
+	return s.repo.GetContributorIDs(ctx, patchID)
 }
 
 func (s *PatchService) ExtractMentionUserIDs(content string) []int {
@@ -897,8 +787,7 @@ func (s *PatchService) ExtractMentionUserIDs(content string) []int {
 // And it names central sign-in uids, which are not this site's users: the
 // folders are shared with the forum, and 5308 of the 11005 accounts holding one
 // have no row in "user" here. user_message.recipient_id is a foreign key and
-// createDedupMessage drops Create's error, so an unfiltered fan-out would
-// insert nothing for those and say nothing about it.
+// an unfiltered fan-out would fail for every one of those.
 func (s *PatchService) notifyFavoritedUsers(patchID, senderID int) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -915,60 +804,51 @@ func (s *PatchService) notifyFavoritedUsers(patchID, senderID int) {
 		return
 	}
 
-	var userIDs []int
-	if err := s.db.Table("user").Where("id IN ? AND id != ?", holders, senderID).
-		Pluck("id", &userIDs).Error; err != nil {
+	userIDs, err := s.repo.LocalUserIDs(ctx, holders, senderID)
+	if err != nil {
 		slog.Warn("notifyFavoritedUsers: 收藏者与本站用户求交失败", "patch_id", patchID, "error", err)
 		return
 	}
 
 	for _, userID := range userIDs {
-		s.createDedupMessage(senderID, userID, "patchResourceCreate",
+		s.notifyOnce(ctx, senderID, userID, "patchResourceCreate",
 			"您收藏的游戏发布了新补丁资源",
 			fmt.Sprintf("/galgame/%d?tab=resource", patchID), true)
 	}
 }
 
-func (s *PatchService) notifyResourceFavoritedUsers(resourceID, senderID int) {
-	var userIDs []int
-	s.db.Model(&model.UserPatchResourceFavoriteRelation{}).
-		Where("resource_id = ? AND user_id != ?", resourceID, senderID).
-		Pluck("user_id", &userIDs)
+func (s *PatchService) notifyResourceFavoritedUsers(ctx context.Context, resourceID, senderID int) {
+	userIDs, err := s.repo.ResourceFavoriterIDs(ctx, resourceID, senderID)
+	if err != nil {
+		slog.Warn("notifyResourceFavoritedUsers: reading the favouriters failed", "resource_id", resourceID, "error", err)
+		return
+	}
 
 	for _, userID := range userIDs {
-		s.createDedupMessage(senderID, userID, "patchResourceUpdate",
+		s.notifyOnce(ctx, senderID, userID, "patchResourceUpdate",
 			"您收藏的补丁资源有更新",
 			fmt.Sprintf("/resource/%d", resourceID), true)
 	}
 }
 
-func (s *PatchService) createDedupMessage(senderID, recipientID int, msgType, content, link string, redeliverAfterRead bool) {
-	q := s.db.Table("user_message").Where(
-		"type = ? AND sender_id = ? AND recipient_id = ? AND link = ?",
-		msgType, senderID, recipientID, link,
-	)
-	if redeliverAfterRead {
-		q = q.Where("status = ?", 0)
-	}
-	var count int64
-	q.Count(&count)
-
-	if count == 0 {
-		s.db.Table("user_message").Create(map[string]any{
-			"type":         msgType,
-			"content":      content,
-			"status":       0,
-			"link":         link,
-			"sender_id":    senderID,
-			"recipient_id": recipientID,
-			"created":      time.Now(),
-			"updated":      time.Now(),
-		})
+func (s *PatchService) notifyOnce(ctx context.Context, senderID, recipientID int, msgType, content, link string, redeliverAfterRead bool) {
+	if err := s.messages.CreateOnce(ctx, messageRepo.Notice{
+		Type: msgType, Content: content, Link: link, SenderID: senderID, RecipientID: recipientID,
+	}, redeliverAfterRead); err != nil {
+		slog.Warn("notice not written", "type", msgType, "recipient", recipientID, "link", link, "error", err)
 	}
 }
 
-func (s *PatchService) resolveGalgameName(patchID int) string {
-	briefs, err := s.galgame.GalgameBatch(context.Background(), []int{patchID}, "")
+// settle logs a derived column that a write left behind. The write itself has
+// happened, so it is not failed for this.
+func (s *PatchService) settle(ctx context.Context, what string, patchID int, err error) {
+	if err != nil {
+		slog.WarnContext(ctx, "page not settled after a resource change", "what", what, "patch_id", patchID, "error", err)
+	}
+}
+
+func (s *PatchService) resolveGalgameName(ctx context.Context, patchID int) string {
+	briefs, err := s.galgame.GalgameBatch(ctx, []int{patchID}, "")
 	if err != nil {
 		return ""
 	}
@@ -984,7 +864,9 @@ func (s *PatchService) notifyContentInteraction(actorID, ownerID, patchID int, m
 	if ownerID == 0 || ownerID == actorID {
 		return
 	}
-	name := s.resolveGalgameName(patchID)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	name := s.resolveGalgameName(ctx, patchID)
 	var content string
 	switch msgType {
 	case "likeResource":
@@ -1005,11 +887,11 @@ func (s *PatchService) notifyContentInteraction(actorID, ownerID, patchID int, m
 	default:
 		return
 	}
-	s.createDedupMessage(actorID, ownerID, msgType, content, link, false)
+	s.notifyOnce(ctx, actorID, ownerID, msgType, content, link, false)
 }
 
-func (s *PatchService) IsCreatorOnlyEnabled() bool {
-	return s.setting.GetBool(settingService.KeyCreatorOnly)
+func (s *PatchService) IsCreatorOnlyEnabled(ctx context.Context) bool {
+	return s.setting.GetBool(ctx, settingService.KeyCreatorOnly)
 }
 
 func diffResourceFields(before, after *model.PatchResource) model.ResourceChangeList {
@@ -1047,10 +929,10 @@ func diffResourceFields(before, after *model.PatchResource) model.ResourceChange
 	return ch
 }
 
-func (s *PatchService) ResourceIsPublic(resourceID int) (bool, error) {
-	return s.repo.ResourceIsPublic(resourceID)
+func (s *PatchService) ResourceIsPublic(ctx context.Context, resourceID int) (bool, error) {
+	return s.repo.ResourceIsPublic(ctx, resourceID)
 }
 
-func (s *PatchService) GetResourceRevisions(resourceID, page, limit int) ([]model.PatchResourceRevision, int64, error) {
-	return s.repo.GetResourceRevisions(resourceID, (page-1)*limit, limit)
+func (s *PatchService) GetResourceRevisions(ctx context.Context, resourceID, page, limit int) ([]model.PatchResourceRevision, int64, error) {
+	return s.repo.ListRevisions(ctx, resourceID, (page-1)*limit, limit)
 }

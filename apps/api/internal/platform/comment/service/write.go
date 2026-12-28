@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
-	"time"
 
 	"kun-galgame-patch-api/internal/infrastructure/markdown"
 	"kun-galgame-patch-api/internal/platform/community/activitypush"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/errors"
@@ -72,7 +72,7 @@ func (s *Service) Create(ctx context.Context, surface Surface, userID int, conte
 	if !res.Replayed {
 		s.afterCreate(ctx, surface, userID, &res.Post)
 	}
-	s.inbox.MarkThreadRead(userID, res.Thread.ID, res.Post.PostNumber)
+	s.inbox.MarkThreadRead(ctx, userID, res.Thread.ID, res.Post.PostNumber)
 
 	item := buildItem(res.Post, surface, patchModel.NewPatchUser(s.brief(ctx, userID)))
 	item.ThreadID = res.Thread.ID
@@ -84,14 +84,14 @@ func (s *Service) Create(ctx context.Context, surface Surface, userID int, conte
 // is best-effort — the comment is already published and a failed counter must
 // not fail the request.
 func (s *Service) afterCreate(ctx context.Context, surface Surface, userID int, post *communityclient.PostView) {
-	s.repo.BumpCommentCount(surface.PatchID, 1)
-	s.repo.EnsureContributor(userID, surface.PatchID)
-	if err := activitypush.EnsurePresented(ctx, s.db, surface.AnchorKind, surface.AnchorID); err != nil {
+	s.repo.BumpCommentCount(ctx, surface.PatchID, 1)
+	s.repo.EnsureContributor(ctx, userID, surface.PatchID)
+	if err := activitypush.EnsurePresented(ctx, s.pool, surface.AnchorKind, surface.AnchorID); err != nil {
 		slog.Warn("comment: queueing the wall's presentation failed (best-effort)",
 			"anchor_kind", surface.AnchorKind, "anchor_id", surface.AnchorID, "error", err)
 	}
 
-	if owner := s.repo.PatchOwner(surface.PatchID); owner != 0 && owner != userID {
+	if owner := s.repo.PatchOwner(ctx, surface.PatchID); owner != 0 && owner != userID {
 		// The idempotency key is namespaced on the POST id, not the comment id the
 		// pre-cutover awards used: the two id spaces overlap, and a new post whose
 		// id equals an old comment id would silently dedupe against that award.
@@ -124,9 +124,9 @@ func (s *Service) Update(ctx context.Context, postID int64, userID int, isModera
 	}
 
 	if asModerator {
-		s.notifyModeratorAction(int(updated.AuthorID), moderatorNotice("编辑", reason), s.postLink(surface, postID))
+		s.notifyModeratorAction(ctx, int(updated.AuthorID), moderatorNotice("编辑", reason), s.postLink(surface, postID))
 		if s.audit != nil {
-			_ = s.audit.CreateLog(userID, "updateComment", map[string]any{
+			_ = s.audit.CreateLog(ctx, userID, "updateComment", map[string]any{
 				"post_id": postID, "owner_id": updated.AuthorID, "galgame_id": surface.PatchID, "reason": reason,
 			})
 		}
@@ -155,12 +155,12 @@ func (s *Service) Delete(ctx context.Context, postID int64, userID int, isModera
 
 	// One post, one counter step: a tombstoned reply keeps its own number and its
 	// children are not removed with it, so there is nothing to subtract but this.
-	s.repo.BumpCommentCount(surface.PatchID, -1)
+	s.repo.BumpCommentCount(ctx, surface.PatchID, -1)
 
 	if asModerator {
-		s.notifyModeratorAction(owner, moderatorNotice("删除", reason), wallLink(surface))
+		s.notifyModeratorAction(ctx, owner, moderatorNotice("删除", reason), wallLink(surface))
 		if s.audit != nil && userID != 0 {
-			_ = s.audit.CreateLog(userID, "deleteComment", map[string]any{
+			_ = s.audit.CreateLog(ctx, userID, "deleteComment", map[string]any{
 				"post_id": postID, "owner_id": owner, "galgame_id": surface.PatchID, "reason": reason,
 			})
 		}
@@ -240,12 +240,10 @@ func moderatorNotice(action, reason string) string {
 	return content + "如有疑问可联系管理员。"
 }
 
-func (s *Service) notifyModeratorAction(ownerID int, content, link string) {
-	if err := s.db.Table("user_message").Create(map[string]any{
-		"type": "system", "content": content, "status": 0, "link": link,
-		"sender_id": nil, "recipient_id": ownerID,
-		"created": time.Now(), "updated": time.Now(),
-	}).Error; err != nil {
+func (s *Service) notifyModeratorAction(ctx context.Context, ownerID int, content, link string) {
+	if err := s.messages.Create(ctx, messageRepo.Notice{
+		Type: "system", Content: content, Link: link, RecipientID: ownerID,
+	}); err != nil {
 		slog.Warn("comment: moderator-action notice insert failed",
 			"owner", ownerID, "error", err)
 	}

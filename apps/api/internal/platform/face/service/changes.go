@@ -55,8 +55,8 @@ func ParseChangeCursor(c fiber.Ctx) (ChangeCursor, *problem.Problem) {
 
 // ListChanges always answers a next_cursor, the position after the last item
 // or the one asked for: a feed is resumed, never finished.
-func (s *Service) ListChanges(_ context.Context, after ChangeCursor, limit int) (dto.List[dto.ResourceChange], *problem.Problem) {
-	rows, err := s.repo.ListChanges(after.Txid, after.Seq, limit)
+func (s *Service) ListChanges(ctx context.Context, after ChangeCursor, limit int) (dto.List[dto.ResourceChange], *problem.Problem) {
+	rows, err := s.repo.ListChanges(ctx, after.Txid, after.Seq, limit)
 	if err != nil {
 		return dto.List[dto.ResourceChange]{}, unavailable(err)
 	}

@@ -24,7 +24,7 @@ func (s *Service) buildPatches(ctx context.Context, rows []patchModel.Patch, inc
 			ids = append(ids, rows[i].ID)
 		}
 		var err error
-		if attached, err = s.repo.ResourcesForPatches(ids); err != nil {
+		if attached, err = s.repo.ResourcesForPatches(ctx, ids); err != nil {
 			return nil, err
 		}
 	}

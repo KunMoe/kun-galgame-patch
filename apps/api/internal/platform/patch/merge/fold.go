@@ -5,10 +5,13 @@
 package merge
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
-	"gorm.io/gorm"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // A child table with nothing unique per game: both pages' rows can coexist
@@ -38,9 +41,11 @@ var uniqueChildren = []struct{ table, peer string }{
 // Fold moves everything the loser page carries onto the survivor and deletes
 // the loser. It leaves patch_redirect alone: which scope records the move is
 // the caller's decision, and the two callers answer different URLs.
-func Fold(tx *gorm.DB, loser, survivor int) error {
-	var strandedComments int64
-	tx.Table("patch").Select("comment_count").Where("id = ?", loser).Scan(&strandedComments)
+func Fold(ctx context.Context, tx pgx.Tx, loser, survivor int) error {
+	strandedComments, err := database.Value[int](ctx, tx, `SELECT comment_count FROM patch WHERE id = $1`, loser)
+	if err != nil {
+		return fmt.Errorf("read page %d: %w", loser, err)
+	}
 	if strandedComments > 0 {
 		slog.Warn("合并遗留了一面评论墙：community 的串仍锚在被合并页上，本库无法搬移",
 			"loser", loser, "survivor", survivor, "comments", strandedComments,
@@ -48,28 +53,28 @@ func Fold(tx *gorm.DB, loser, survivor int) error {
 	}
 
 	for _, table := range movableChildren {
-		if err := tx.Exec(
-			fmt.Sprintf("UPDATE %s SET galgame_id = ? WHERE galgame_id = ?", table),
+		if _, err := tx.Exec(ctx,
+			fmt.Sprintf("UPDATE %s SET galgame_id = $1 WHERE galgame_id = $2", table),
 			survivor, loser,
-		).Error; err != nil {
+		); err != nil {
 			return err
 		}
 	}
 	for _, t := range uniqueChildren {
-		if err := tx.Exec(fmt.Sprintf(`
-			UPDATE %[1]s SET galgame_id = ? WHERE galgame_id = ?
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`
+			UPDATE %[1]s SET galgame_id = $1 WHERE galgame_id = $2
 			  AND NOT EXISTS (
-				SELECT 1 FROM %[1]s x WHERE x.galgame_id = ? AND x.%[2]s = %[1]s.%[2]s)`,
-			t.table, t.peer), survivor, loser, survivor).Error; err != nil {
+				SELECT 1 FROM %[1]s x WHERE x.galgame_id = $1 AND x.%[2]s = %[1]s.%[2]s)`,
+			t.table, t.peer), survivor, loser); err != nil {
 			return err
 		}
-		dropped := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE galgame_id = ?", t.table), loser)
-		if dropped.Error != nil {
-			return dropped.Error
+		dropped, err := database.Exec(ctx, tx, fmt.Sprintf("DELETE FROM %s WHERE galgame_id = $1", t.table), loser)
+		if err != nil {
+			return err
 		}
-		if dropped.RowsAffected > 0 {
+		if dropped > 0 {
 			slog.Info("合并丢弃重复的关系行",
-				"table", t.table, "rows", dropped.RowsAffected, "loser", loser, "survivor", survivor)
+				"table", t.table, "rows", dropped, "loser", loser, "survivor", survivor)
 		}
 	}
 
@@ -78,7 +83,7 @@ func Fold(tx *gorm.DB, loser, survivor int) error {
 	// rollback material, so counting it would replace a live counter with a
 	// snapshot. status takes the stricter of the two: a hidden or disabled page
 	// must not shed that by being merged into a clean duplicate.
-	if err := tx.Exec(`
+	if _, err := tx.Exec(ctx, `
 		UPDATE patch t SET
 			view                 = t.view + s.view,
 			download             = t.download + s.download,
@@ -90,7 +95,7 @@ func Fold(tx *gorm.DB, loser, survivor int) error {
 			release_date         = COALESCE(t.release_date, s.release_date),
 			created              = LEAST(t.created, s.created),
 			resource_update_time = GREATEST(t.resource_update_time, s.resource_update_time)
-		FROM patch s WHERE t.id = ? AND s.id = ?`, survivor, loser).Error; err != nil {
+		FROM patch s WHERE t.id = $1 AND s.id = $2`, survivor, loser); err != nil {
 		return err
 	}
 
@@ -103,17 +108,17 @@ func Fold(tx *gorm.DB, loser, survivor int) error {
 		VndbID    string
 		BangumiID *int
 	}
-	if err := tx.Raw(
-		`DELETE FROM patch WHERE id = ? RETURNING vndb_id, bangumi_id`, loser,
-	).Scan(&gone).Error; err != nil {
-		return err
+	if err := tx.QueryRow(ctx, `DELETE FROM patch WHERE id = $1 RETURNING vndb_id, bangumi_id`, loser).
+		Scan(&gone.VndbID, &gone.BangumiID); err != nil {
+		return fmt.Errorf("delete page %d: %w", loser, err)
 	}
-	return tx.Exec(`
+	_, err = tx.Exec(ctx, `
 		UPDATE patch SET
-			vndb_id    = CASE WHEN vndb_id !~ '^v[0-9]+$' AND ? ~ '^v[0-9]+$'
-			                  THEN ? ELSE vndb_id END,
-			bangumi_id = COALESCE(bangumi_id, ?)
-		WHERE id = ?`, gone.VndbID, gone.VndbID, gone.BangumiID, survivor).Error
+			vndb_id    = CASE WHEN vndb_id !~ '^v[0-9]+$' AND $1::text ~ '^v[0-9]+$'
+			                  THEN $1 ELSE vndb_id END,
+			bangumi_id = COALESCE(bangumi_id, $2)
+		WHERE id = $3`, gone.VndbID, gone.BangumiID, survivor)
+	return err
 }
 
 // Recount rebuilds what a fold invalidates on the survivor: the three counters,
@@ -122,22 +127,23 @@ func Fold(tx *gorm.DB, loser, survivor int) error {
 // reads those arrays, never the resources -- so moving resources across without
 // recomputing them leaves the survivor unfilterable by everything it just
 // gained. Call it once every loser has been folded in.
-func Recount(tx *gorm.DB, patchID int) error {
+func Recount(ctx context.Context, tx pgx.Tx, patchID int) error {
 	// comment_count is absent on purpose: it counts posts in the community
 	// primitive, which this query cannot see. Recomputing it from the frozen
 	// patch_comment would reset the survivor to its pre-cutover snapshot.
-	return tx.Exec(`
+	_, err := tx.Exec(ctx, `
 		UPDATE patch SET
 			resource_count   = (SELECT count(*) FROM patch_resource WHERE galgame_id = patch.id),
 			contribute_count = (SELECT count(*) FROM user_patch_contribute_relation WHERE galgame_id = patch.id),
 			type             = `+resourceFacet("type")+`,
 			language         = `+resourceFacet("language")+`,
 			platform         = `+resourceFacet("platform")+`
-		WHERE id = ?`, patchID).Error
+		WHERE id = $1`, patchID)
+	return err
 }
 
 // resourceFacet is the derivation PatchRepository.RecalculatePatchAggregates
-// does in Go, as SQL so it can run inside the fold's transaction.
+// writes, inside the fold's transaction.
 func resourceFacet(column string) string {
 	return fmt.Sprintf(`COALESCE((
 		SELECT jsonb_agg(DISTINCT e.v ORDER BY e.v)

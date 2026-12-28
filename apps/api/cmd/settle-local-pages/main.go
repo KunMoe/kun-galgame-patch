@@ -1,3 +1,8 @@
+//go:build ignore
+
+// Parked 2026-12: this one-off has run in production and is written against the
+// GORM layer that is gone. Not built until its owner decides whether it stays.
+
 // settle-local-pages moves the 27 pages the 037 renumber parked at
 // LocalOnlyIDBase onto the catalog works they show, and rewrites the vndb_id
 // strings the 2026-09-28 id census found stale or wrong.

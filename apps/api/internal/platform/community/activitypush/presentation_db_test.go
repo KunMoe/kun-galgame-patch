@@ -2,24 +2,23 @@ package activitypush
 
 import (
 	"context"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"testing"
 	"time"
 
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/upstream"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func queuedAnchors(t *testing.T, db *gorm.DB) map[anchorRef]bool {
+func queuedAnchors(t *testing.T, db *pgxpool.Pool) map[anchorRef]bool {
 	t.Helper()
 	var rows []presentationClaim
-	if err := db.Raw(`SELECT anchor_kind, anchor_id FROM anchor_presentation_queue`).Scan(&rows).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &rows, `SELECT anchor_kind, anchor_id FROM anchor_presentation_queue`)
 	out := map[anchorRef]bool{}
 	for _, r := range rows {
-		out[r.anchorRef()] = true
+		out[refOf(r)] = true
 	}
 	return out
 }
@@ -84,7 +83,7 @@ func TestAPatchAndItsResourcePresentTheirWalls(t *testing.T) {
 	if q := queuedAnchors(t, db); len(q) != 0 {
 		t.Errorf("queue = %v", q)
 	}
-	sent, _ := store{db: db}.presentationsSent(context.Background(), []anchorRef{game, res})
+	sent, _ := newStore(db).presentationsSent(context.Background(), []anchorRef{game, res})
 	if s := sent[res]; s.Revision != r.Revision || s.Removed {
 		t.Errorf("ledger = %+v", sent)
 	}
@@ -100,18 +99,14 @@ func TestADisabledResourceKeepsItsWallAndAHiddenOneTombstonesIt(t *testing.T) {
 	p := newTestPusher(db, com, &fakeCatalog{})
 	drainPresentations(t, p)
 
-	if err := db.Exec(`UPDATE patch_resource SET status = 1 WHERE id = ?`, rid).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET status = 1 WHERE id = $1`, rid)
 	drainPresentations(t, p)
 	items := com.sentPresentations()
 	if last := items[len(items)-1]; last.AnchorID != itoa(rid) || last.Removed {
 		t.Fatalf("disabling pushed %+v", last)
 	}
 
-	if err := db.Exec(`UPDATE patch_resource SET status = 2 WHERE id = ?`, rid).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET status = 2 WHERE id = $1`, rid)
 	drainPresentations(t, p)
 	items = com.sentPresentations()
 	tomb := items[len(items)-1]
@@ -126,9 +121,7 @@ func TestAWallCommunityNeverAcceptedGetsNoTombstone(t *testing.T) {
 	db := testDB(t)
 	addPatch(t, db, 990032)
 	rid := addResource(t, db, 990032, "x")
-	if err := db.Exec(`UPDATE patch_resource SET status = 2 WHERE id = ?`, rid).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET status = 2 WHERE id = $1`, rid)
 	com := &fakeCommunity{}
 	drainPresentations(t, newTestPusher(db, com, &fakeCatalog{}))
 	for _, it := range com.sentPresentations() {
@@ -162,9 +155,7 @@ func TestAWorkCatalogHidesTombstonesEveryWallOnIt(t *testing.T) {
 	drainPresentations(t, p)
 
 	cat.gone = map[int]bool{990034: true}
-	if err := db.Exec(`UPDATE patch SET published = NOT published WHERE id = 990034`).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch SET published = NOT published WHERE id = 990034`)
 	if q := queuedAnchors(t, db); !q[gameAnchor(990034)] || !q[resourceAnchor(rid)] {
 		t.Fatalf("unpublishing the page enqueued %v", q)
 	}

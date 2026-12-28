@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
-	"kun-galgame-patch-api/internal/infrastructure/cron"
 	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/catalogsync"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/logger"
@@ -32,14 +32,19 @@ func main() {
 		os.Exit(1)
 	}
 
-	db := database.NewPostgres(cfg.Database, cfg.Server.Mode)
-
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 
+	db, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		slog.Error("连接数据库失败", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
 	total := 0
 	for {
-		updated, caughtUp, err := cron.RunCatalogMirrorSync(ctx, db, catalog, galgame)
+		updated, caughtUp, err := catalogsync.RunCatalogMirrorSync(ctx, db, catalog, galgame)
 		total += updated
 		if err != nil {
 			slog.Error("catalog 展示轴同步失败", "error", err, "updated", total)

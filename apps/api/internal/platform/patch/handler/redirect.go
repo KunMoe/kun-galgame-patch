@@ -21,7 +21,7 @@ func (h *PatchHandler) GetLegacyRedirect(c fiber.Ctx) error {
 	if err != nil {
 		return response.Error(c, err.(*errors.AppError))
 	}
-	to, ok := h.service.LegacyRedirect(id)
+	to, ok := h.service.LegacyRedirect(c.Context(), id)
 	if !ok {
 		return response.Error(c, errors.ErrNotFound("patch not found"))
 	}
@@ -34,7 +34,7 @@ func (h *PatchHandler) GetLegacyRedirect(c fiber.Ctx) error {
 // so this ledger is the only place the successor is still written down. A work
 // catalog deleted says so, because a reviewer can still restore it.
 func (h *PatchHandler) patchGone(c fiber.Ctx, id int) error {
-	if to, ok := h.service.MergeRedirect(id); ok {
+	if to, ok := h.service.MergeRedirect(c.Context(), id); ok {
 		return response.OK(c, fiber.Map{"moved_to": to})
 	}
 	if d := h.catalogDeletion(c.Context(), id); d != nil {

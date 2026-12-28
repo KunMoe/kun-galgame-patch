@@ -16,8 +16,8 @@ import (
 	"os"
 	"time"
 
-	"kun-galgame-patch-api/internal/infrastructure/cron"
 	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/catalogsync"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/logger"
@@ -34,13 +34,19 @@ func main() {
 	cfg := config.Load()
 	logger.Init(cfg.Server.Mode)
 
-	db := database.NewPostgres(cfg.Database, cfg.Server.Mode)
 	v2 := galgameClient.NewWithKey(cfg.NextMoeAPI.BaseURL, cfg.NextMoeAPI.APIKey).V2()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
-	report, caughtUp, err := cron.RunCatalogMergeSync(ctx, db, v2, *apply)
+	db, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		slog.Error("连接数据库失败", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	report, caughtUp, err := catalogsync.RunCatalogMergeSync(ctx, db, v2, *apply)
 	if err != nil {
 		slog.Error("合并同步失败", "error", err)
 		os.Exit(1)

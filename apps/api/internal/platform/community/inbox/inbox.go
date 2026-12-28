@@ -5,10 +5,14 @@ import (
 	"log/slog"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/cronstate"
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/platform/community/anchor"
+	"kun-galgame-patch-api/internal/platform/community/inbox/sqlcgen"
 	"kun-galgame-patch-api/pkg/communityclient"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -22,12 +26,13 @@ const (
 type Inbox struct {
 	community *communityclient.Client
 	anchors   *anchor.Resolver
-	db        *gorm.DB
+	pool      *pgxpool.Pool
+	q         *sqlcgen.Queries
 	localIDs  func([]int64) (map[int64]struct{}, error)
 }
 
-func New(community *communityclient.Client, anchors *anchor.Resolver, db *gorm.DB) *Inbox {
-	return &Inbox{community: community, anchors: anchors, db: db}
+func New(community *communityclient.Client, anchors *anchor.Resolver, pool *pgxpool.Pool) *Inbox {
+	return &Inbox{community: community, anchors: anchors, pool: pool, q: sqlcgen.New(pool)}
 }
 
 func (in *Inbox) Configured() bool {
@@ -38,7 +43,7 @@ func (in *Inbox) Sync(ctx context.Context) (int, error) {
 	if in == nil || !in.Configured() {
 		return 0, nil
 	}
-	after, err := readFeedCursor(in.db)
+	after, _, err := cronstate.NewWatermark(in.pool, feedCronName).Load(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -64,19 +69,13 @@ func (in *Inbox) Sync(ctx context.Context) (int, error) {
 	return written, nil
 }
 
-func (in *Inbox) MarkThreadRead(userID int, threadID int64, upTo int32) {
-	if in == nil || in.db == nil || threadID <= 0 {
+func (in *Inbox) MarkThreadRead(ctx context.Context, userID int, threadID int64, upTo int32) {
+	if in == nil || in.pool == nil || threadID <= 0 {
 		return
 	}
-	if err := in.db.Exec(`
-		UPDATE user_message
-		SET status = 1, updated = NOW()
-		WHERE recipient_id = ?
-		  AND community_thread_id = ?
-		  AND status = 0
-		  AND type IN ('comment','mention','commentWatch')
-		  AND community_post_number <= ?
-	`, userID, threadID, upTo).Error; err != nil {
+	if err := in.q.MarkThreadRead(ctx, sqlcgen.MarkThreadReadParams{
+		RecipientID: userID, ThreadID: threadID, UpTo: int(upTo),
+	}); err != nil {
 		slog.Warn("community inbox: mark thread read failed",
 			"user_id", userID, "thread_id", threadID, "error", err)
 	}
@@ -117,17 +116,14 @@ func (in *Inbox) applyPage(ctx context.Context, notes []communityclient.Notifica
 	if err != nil {
 		return 0, err
 	}
-	err = in.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for i := range rows {
-			write := upsertMessage
-			if rows[i].Retract {
-				write = deleteMessage
-			}
-			if err := write(tx, &rows[i]); err != nil {
+	err = database.InTx(ctx, in.pool, func(tx pgx.Tx) error {
+		q := in.q.WithTx(tx)
+		for _, row := range rows {
+			if err := write(ctx, q, row); err != nil {
 				return err
 			}
 		}
-		return writeFeedCursor(tx, nextAfter)
+		return cronstate.NewWatermark(tx, feedCronName).Advance(ctx, nextAfter)
 	})
 	if err != nil {
 		return 0, err
@@ -156,7 +152,7 @@ func (in *Inbox) plan(ctx context.Context, notes []communityclient.NotificationV
 	all = append(all, follows...)
 	all = append(all, activities...)
 	all = append(all, comments...)
-	users, err := in.lookupUsers(collectUserIDs(all))
+	users, err := in.lookupUsers(ctx, collectUserIDs(all))
 	if err != nil {
 		return nil, err
 	}
@@ -271,20 +267,20 @@ func (in *Inbox) mentionExcerpts(ctx context.Context, notes []communityclient.No
 	return out
 }
 
-func (in *Inbox) lookupUsers(ids []int64) (map[int64]struct{}, error) {
+func (in *Inbox) lookupUsers(ctx context.Context, ids []int64) (map[int64]struct{}, error) {
 	if in.localIDs != nil {
 		return in.localIDs(ids)
 	}
-	return in.localUserIDs(ids)
+	return in.localUserIDs(ctx, ids)
 }
 
-func (in *Inbox) localUserIDs(ids []int64) (map[int64]struct{}, error) {
+func (in *Inbox) localUserIDs(ctx context.Context, ids []int64) (map[int64]struct{}, error) {
 	found := make(map[int64]struct{}, len(ids))
 	if len(ids) == 0 {
 		return found, nil
 	}
-	var rows []int64
-	if err := in.db.Raw(`SELECT id FROM "user" WHERE id IN ?`, ids).Scan(&rows).Error; err != nil {
+	rows, err := in.q.ListLocalUserIDs(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	for _, id := range rows {
@@ -339,61 +335,18 @@ func parseTime(s string, fallback time.Time) time.Time {
 	return fallback
 }
 
-// upsertMessage keys a fold's version on community's seq: it moves with every
-// fold update under the dispatcher lock, and a local read never touches it. So
-// an equal seq keeps the local read (a page fetched before the reader read the
-// row used to write status 0 back over it), a newer one re-surfaces the row as
-// unread, and an older one — a page another sync already moved past — is
-// skipped. Rows mirrored before migration 044 carry no seq and count as 0.
-func upsertMessage(tx *gorm.DB, row *messageRow) error {
-	return tx.Exec(`
-		INSERT INTO user_message (
-			type, content, status, link, sender_id, recipient_id, created, updated,
-			community_notification_id, community_seq, community_thread_id, community_post_number
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (community_notification_id) WHERE community_notification_id IS NOT NULL
-		DO UPDATE SET
-			content = EXCLUDED.content,
-			status = CASE WHEN EXCLUDED.community_seq > COALESCE(user_message.community_seq, 0) THEN EXCLUDED.status
-				ELSE GREATEST(user_message.status, EXCLUDED.status) END,
-			link = EXCLUDED.link,
-			sender_id = EXCLUDED.sender_id,
-			created = EXCLUDED.created,
-			updated = EXCLUDED.updated,
-			community_seq = EXCLUDED.community_seq,
-			community_post_number = EXCLUDED.community_post_number
-		WHERE EXCLUDED.community_seq >= COALESCE(user_message.community_seq, 0)
-	`, row.Type, row.Content, row.Status, row.Link, row.SenderID, row.RecipientID,
-		row.Created, row.Updated, row.NotificationID, row.Seq, row.ThreadID, row.PostNumber).Error
-}
-
-// deleteMessage drops a retracted fold, unless a newer update of the same row
-// is already here.
-func deleteMessage(tx *gorm.DB, row *messageRow) error {
-	return tx.Exec(`
-		DELETE FROM user_message
-		WHERE community_notification_id = ? AND COALESCE(community_seq, 0) < ?
-	`, row.NotificationID, row.Seq).Error
-}
-
-func readFeedCursor(db *gorm.DB) (int64, error) {
-	var rows []int64
-	if err := db.Raw(
-		`SELECT last_id FROM cron_state WHERE name = ?`, feedCronName,
-	).Scan(&rows).Error; err != nil {
-		return 0, err
+func write(ctx context.Context, q *sqlcgen.Queries, row messageRow) error {
+	if row.Retract {
+		return q.RetractMessage(ctx, sqlcgen.RetractMessageParams{NotificationID: row.NotificationID, Seq: row.Seq})
 	}
-	if len(rows) == 0 {
-		return 0, nil
+	var postNumber *int
+	if row.PostNumber != nil {
+		n := int(*row.PostNumber)
+		postNumber = &n
 	}
-	return rows[0], nil
-}
-
-func writeFeedCursor(tx *gorm.DB, id int64) error {
-	return tx.Exec(`
-		INSERT INTO cron_state(name, last_id, updated_at)
-		VALUES (?, ?, NOW())
-		ON CONFLICT(name) DO UPDATE
-		SET last_id = GREATEST(cron_state.last_id, EXCLUDED.last_id), updated_at = EXCLUDED.updated_at
-	`, feedCronName, id).Error
+	return q.UpsertMessage(ctx, sqlcgen.UpsertMessageParams{
+		Type: row.Type, Content: row.Content, Status: row.Status, Link: row.Link, SenderID: row.SenderID,
+		RecipientID: &row.RecipientID, Created: row.Created, Updated: row.Updated,
+		NotificationID: &row.NotificationID, Seq: &row.Seq, ThreadID: row.ThreadID, PostNumber: postNumber,
+	})
 }

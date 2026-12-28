@@ -3,18 +3,16 @@ package repack
 import (
 	"context"
 	"errors"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 
 	"kun-galgame-patch-api/pkg/artifactclient"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -30,24 +28,13 @@ const (
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 050, with `go test -count=1 -p 1`.
-func repackDB(t *testing.T) *gorm.DB {
+func repackDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT to_regclass('patch_resource_normalize') IS NOT NULL`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 050: %v", err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM patch WHERE id = ?`, testPatch)
-		db.Exec(`DELETE FROM "user" WHERE id = ?`, testUser)
-		db.Exec(`DELETE FROM patch_resource_repack_purge WHERE resource_id = ?`, testResource)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id = $1`, testPatch)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, testUser)
+		testdb.Exec(t, db, `DELETE FROM patch_resource_repack_purge WHERE resource_id = $1`, testResource)
 	}
 	clean()
 	t.Cleanup(clean)
@@ -57,9 +44,7 @@ func repackDB(t *testing.T) *gorm.DB {
 		`INSERT INTO patch_resource (id, storage, artifact_uuid, user_id, galgame_id, updated)
 			VALUES (1499999901, 's3', '` + srcUUID + `', 1499999901, 1499999901, now())`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
 	return db
 }
@@ -104,20 +89,18 @@ func request(artifact, source string) AttachRequest {
 	}
 }
 
-func queued(t *testing.T, db *gorm.DB) []string {
+func queued(t *testing.T, db *pgxpool.Pool) []string {
 	t.Helper()
 	var out []string
-	if err := db.Raw(`SELECT artifact_uuid FROM patch_resource_repack_purge WHERE resource_id = ? ORDER BY artifact_uuid`,
-		testResource).Scan(&out).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &out, `SELECT artifact_uuid FROM patch_resource_repack_purge WHERE resource_id = $1 ORDER BY artifact_uuid`,
+		testResource)
 	return out
 }
 
-func attached(t *testing.T, db *gorm.DB) string {
+func attached(t *testing.T, db *pgxpool.Pool) string {
 	t.Helper()
 	var out string
-	db.Raw(`SELECT artifact_uuid FROM patch_resource_repack WHERE resource_id = ?`, testResource).Scan(&out)
+	testdb.Read(t, db, &out, `SELECT artifact_uuid FROM patch_resource_repack WHERE resource_id = $1`, testResource)
 	return out
 }
 
@@ -139,10 +122,8 @@ func TestRepackLifecycle(t *testing.T) {
 		t.Fatalf("replayed attach: %v, created_at %v -> %v; want a no-op", err, first.CreatedAt, again.CreatedAt)
 	}
 
-	if err := db.Exec(`UPDATE patch_resource SET name = 'renamed', artifact_uuid = artifact_uuid WHERE id = ?`,
-		testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET name = 'renamed', artifact_uuid = artifact_uuid WHERE id = $1`,
+		testResource)
 	if got := attached(t, db); got != repackUUID {
 		t.Fatalf("an edit that kept the file dropped the repack (now %q)", got)
 	}
@@ -157,9 +138,7 @@ func TestRepackLifecycle(t *testing.T) {
 		t.Fatalf("re-attaching an artifact queued for deletion: %v, want ErrArtifactUnusable", err)
 	}
 
-	if err := db.Exec(`UPDATE patch_resource SET artifact_uuid = ? WHERE id = ?`, newSrcUUID, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET artifact_uuid = $1 WHERE id = $2`, newSrcUUID, testResource)
 	if got := attached(t, db); got != "" {
 		t.Fatalf("replacing the file left repack %q attached", got)
 	}
@@ -185,9 +164,7 @@ func TestCascadeQueuesTheRepack(t *testing.T) {
 	if _, err := svc.Attach(ctx, testResource, testUser, request(failingUUID, srcUUID)); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`DELETE FROM patch WHERE id = ?`, testPatch).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `DELETE FROM patch WHERE id = $1`, testPatch)
 	if got := queued(t, db); len(got) != 1 || got[0] != failingUUID {
 		t.Fatalf("queued after page delete = %v", got)
 	}
@@ -199,8 +176,8 @@ func TestCascadeQueuesTheRepack(t *testing.T) {
 		Attempts int
 		Later    bool
 	}
-	db.Raw(`SELECT attempts, next_attempt_at > now() AS later FROM patch_resource_repack_purge WHERE artifact_uuid = ?`,
-		failingUUID).Scan(&row)
+	testdb.Read(t, db, &row, `SELECT attempts, next_attempt_at > now() AS later FROM patch_resource_repack_purge WHERE artifact_uuid = $1`,
+		failingUUID)
 	if row.Attempts != 1 || !row.Later {
 		t.Fatalf("failed purge row = %+v, want one attempt and a later retry", row)
 	}
@@ -227,9 +204,7 @@ func TestWithdraw(t *testing.T) {
 		t.Fatalf("queued after withdraw = %v", got)
 	}
 
-	if err := db.Exec(`UPDATE patch_resource SET status = 2 WHERE id = ?`, testResource).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET status = 2 WHERE id = $1`, testResource)
 	if _, err := svc.Attach(ctx, testResource, testUser, request(repackUUID2, srcUUID)); !errors.Is(err, ErrResourceNotFound) {
 		t.Fatalf("attach to a hidden resource: %v, want ErrResourceNotFound", err)
 	}
@@ -238,10 +213,8 @@ func TestWithdraw(t *testing.T) {
 func TestNoRepackForANormalizedFile(t *testing.T) {
 	db := repackDB(t)
 	svc := New(db, (&artifacts{}).client(t), anyOwner{})
-	if err := db.Exec(`INSERT INTO patch_resource_normalize (source_artifact_uuid, resource_id, state, artifact_uuid)
-		VALUES (?, ?, 'done', ?)`, newSrcUUID, testResource, srcUUID).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `INSERT INTO patch_resource_normalize (source_artifact_uuid, resource_id, state, artifact_uuid)
+		VALUES ($1, $2, 'done', $3)`, newSrcUUID, testResource, srcUUID)
 	if _, err := svc.Attach(context.Background(), testResource, testUser, request(repackUUID, srcUUID)); !errors.Is(err, ErrArtifactUnusable) {
 		t.Fatalf("attach to a normalized file: %v, want ErrArtifactUnusable", err)
 	}

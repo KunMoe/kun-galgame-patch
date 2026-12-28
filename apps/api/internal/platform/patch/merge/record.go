@@ -1,9 +1,11 @@
 package merge
 
 import (
+	"context"
 	"fmt"
+	"strconv"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 // Action is what the catalog merge cron did with a merged work's page.
@@ -38,27 +40,27 @@ const (
 // Begin opens the record of a merge of oldID into newID and snapshots every row
 // it is about to touch. Call it inside the merge's transaction, before the
 // merge; Finish closes it once the merge is applied.
-func Begin(tx *gorm.DB, action Action, oldID, newID int) (int64, error) {
+func Begin(ctx context.Context, tx pgx.Tx, action Action, oldID, newID int) (int64, error) {
 	var recordID int64
-	if err := tx.Raw(
-		`INSERT INTO patch_merge_record (old_id, new_id, action) VALUES (?, ?, ?) RETURNING id`,
-		oldID, newID, action,
-	).Scan(&recordID).Error; err != nil {
+	if err := tx.QueryRow(ctx,
+		`INSERT INTO patch_merge_record (old_id, new_id, action) VALUES ($1, $2, $3) RETURNING id`,
+		oldID, newID, string(action),
+	).Scan(&recordID); err != nil {
 		return 0, fmt.Errorf("open merge record: %w", err)
 	}
-	if err := snapshot(tx, recordID, "patch", changeBefore, "id IN ?", []int{oldID, newID}); err != nil {
+	if err := snapshot(ctx, tx, recordID, "patch", changeBefore, "id = ANY($2::int[])", []int{oldID, newID}); err != nil {
 		return 0, err
 	}
 	for _, table := range childTables {
-		if err := snapshot(tx, recordID, table, changeMoved, "galgame_id = ?", oldID); err != nil {
+		if err := snapshot(ctx, tx, recordID, table, changeMoved, "galgame_id = $2", oldID); err != nil {
 			return 0, err
 		}
 	}
-	if err := tx.Exec(`
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO patch_merge_record_row (record_id, table_name, row_id, change, value)
-		SELECT ?, 'patch_redirect', r.old_id, ?, to_jsonb(r) FROM patch_redirect r WHERE r.new_id = ?`,
-		recordID, changeRepointed, oldID,
-	).Error; err != nil {
+		SELECT $1::bigint, 'patch_redirect', r.old_id, '`+changeRepointed+`', to_jsonb(r) FROM patch_redirect r WHERE r.new_id = $2`,
+		recordID, oldID,
+	); err != nil {
 		return 0, fmt.Errorf("snapshot redirects: %w", err)
 	}
 	return recordID, nil
@@ -67,30 +69,39 @@ func Begin(tx *gorm.DB, action Action, oldID, newID int) (int64, error) {
 // Finish records what the merge left behind: the survivor page as it now
 // stands, and the child rows a fold dropped because the survivor already had
 // their twin.
-func Finish(tx *gorm.DB, recordID int64, newID int) error {
-	if err := snapshot(tx, recordID, "patch", changeAfter, "id = ?", newID); err != nil {
+func Finish(ctx context.Context, tx pgx.Tx, recordID int64, newID int) error {
+	if err := snapshot(ctx, tx, recordID, "patch", changeAfter, "id = $2", newID); err != nil {
 		return err
 	}
 	for _, table := range childTables {
-		if err := tx.Exec(fmt.Sprintf(`
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			INSERT INTO patch_merge_record_row (record_id, table_name, row_id, change, value)
 			SELECT m.record_id, m.table_name, m.row_id, '%s', m.value
 			FROM patch_merge_record_row m
-			WHERE m.record_id = ? AND m.table_name = '%s' AND m.change = '%s'
+			WHERE m.record_id = $1 AND m.table_name = '%s' AND m.change = '%s'
 			  AND NOT EXISTS (SELECT 1 FROM %s t WHERE t.id = m.row_id)`,
-			changeDropped, table, changeMoved, table), recordID).Error; err != nil {
+			changeDropped, table, changeMoved, table), recordID); err != nil {
 			return fmt.Errorf("record rows dropped from %s: %w", table, err)
 		}
 	}
 	return nil
 }
 
-func snapshot(tx *gorm.DB, recordID int64, table, change, where string, args ...any) error {
+func snapshot(ctx context.Context, tx pgx.Tx, recordID int64, table, change, where string, args ...any) error {
 	q := fmt.Sprintf(`
 		INSERT INTO patch_merge_record_row (record_id, table_name, row_id, change, value)
-		SELECT ?, '%s', t.id, '%s', to_jsonb(t) FROM %s t WHERE %s`, table, change, table, where)
-	if err := tx.Exec(q, append([]any{recordID}, args...)...).Error; err != nil {
+		SELECT $1::bigint, '%s', t.id, '%s', to_jsonb(t) FROM %s t WHERE %s`, table, change, table, where)
+	if _, err := tx.Exec(ctx, q, append([]any{recordID}, args...)...); err != nil {
 		return fmt.Errorf("snapshot %s: %w", table, err)
+	}
+	return nil
+}
+
+// EnqueuePresentation asks for the page's comment wall to be presented to
+// community again: the page trigger ignores a change of id.
+func EnqueuePresentation(ctx context.Context, tx pgx.Tx, patchID int) error {
+	if _, err := tx.Exec(ctx, `SELECT anchor_presentation_enqueue(1::smallint, $1)`, strconv.Itoa(patchID)); err != nil {
+		return fmt.Errorf("enqueue presentation %d: %w", patchID, err)
 	}
 	return nil
 }

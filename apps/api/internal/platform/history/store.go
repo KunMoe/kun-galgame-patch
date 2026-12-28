@@ -2,14 +2,19 @@ package history
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/cronstate"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/history/sqlcgen"
 	"kun-galgame-patch-api/pkg/catalogv2"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -20,55 +25,44 @@ const (
 	changesCronName = "browsing_history_changes"
 )
 
-type Store struct{ db *gorm.DB }
+type Store struct {
+	pool   *pgxpool.Pool
+	q      *sqlcgen.Queries
+	cursor cronstate.Cursor
+}
 
-func NewStore(db *gorm.DB) *Store { return &Store{db: db} }
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool, q: sqlcgen.New(pool), cursor: cronstate.NewCursor(pool, changesCronName)}
+}
 
+// RecordResource notes a visit. A revisit within revisitGap counts once, and an
+// account that switched history off or a hidden resource records nothing.
 func (s *Store) RecordResource(ctx context.Context, userID, resourceID int, now time.Time) error {
-	db := s.db.WithContext(ctx)
-	var rows []struct{ Inserted bool }
-	if err := db.Raw(`
-		INSERT INTO resource_view_history AS v (user_id, resource_id, first_viewed_at, last_viewed_at, view_count)
-		SELECT ?, r.id, ?, ?, 1 FROM patch_resource r
-		WHERE r.id = ? AND r.status <> 2
-		  AND NOT EXISTS (SELECT 1 FROM browsing_history_control c WHERE c.user_id = ? AND c.off)
-		ON CONFLICT (user_id, resource_id) DO UPDATE
-		SET last_viewed_at = excluded.last_viewed_at, view_count = v.view_count + 1
-		WHERE v.last_viewed_at < ?
-		RETURNING (xmax = 0) AS inserted`,
-		userID, now, now, resourceID, userID, now.Add(-revisitGap),
-	).Scan(&rows).Error; err != nil {
-		return err
-	}
-	if len(rows) == 0 || !rows[0].Inserted {
+	inserted, err := s.q.RecordView(ctx, sqlcgen.RecordViewParams{
+		UserID: userID, ResourceID: resourceID, ViewedAt: now, RevisitBefore: now.Add(-revisitGap),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	return db.Exec(`
-		DELETE FROM resource_view_history WHERE user_id = ? AND resource_id IN (
-			SELECT resource_id FROM resource_view_history WHERE user_id = ?
-			ORDER BY last_viewed_at DESC, resource_id DESC OFFSET ?)`,
-		userID, userID, perUserMax,
-	).Error
+	if err != nil || !inserted {
+		return err
+	}
+	return s.q.TrimViews(ctx, sqlcgen.TrimViewsParams{UserID: userID, Keep: perUserMax})
 }
 
-type ResourceView struct {
-	ResourceID   int
-	LastViewedAt time.Time
-}
+type ResourceView = sqlcgen.ListViewsRow
 
 func (s *Store) ResourceViews(ctx context.Context, userID int, since time.Time, cursor string, limit int) ([]ResourceView, string, error) {
-	q := s.db.WithContext(ctx).Table("resource_view_history").
-		Select("resource_id, last_viewed_at").
-		Where("user_id = ? AND last_viewed_at > ?", userID, since)
+	page := sqlcgen.ListViewsParams{UserID: userID, Since: since, PageLimit: limit}
 	if cursor != "" {
 		at, id, ok := parseCursor(cursor)
 		if !ok {
 			return nil, "", errBadCursor
 		}
-		q = q.Where("(last_viewed_at, resource_id) < (?, ?)", at, id)
+		page.BeforeAt, page.BeforeID = &at, id
 	}
-	var rows []ResourceView
-	if err := q.Order("last_viewed_at DESC, resource_id DESC").Limit(limit).Scan(&rows).Error; err != nil {
+	rows, err := s.q.ListViews(ctx, page)
+	if err != nil {
 		return nil, "", err
 	}
 	next := ""
@@ -80,7 +74,7 @@ func (s *Store) ResourceViews(ctx context.Context, userID int, since time.Time, 
 }
 
 func (s *Store) ClearUser(ctx context.Context, userID int) error {
-	return s.db.WithContext(ctx).Exec(`DELETE FROM resource_view_history WHERE user_id = ?`, userID).Error
+	return s.q.ClearViews(ctx, userID)
 }
 
 // ApplyChanges writes each account's current switch and erases what it no
@@ -91,10 +85,10 @@ func (s *Store) ApplyChanges(ctx context.Context, changes []catalogv2.BrowsingHi
 	if len(changes) == 0 {
 		return nil
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return database.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		for _, ch := range changes {
 			cleared := ch.ClearedAt
-			if err := applySwitch(tx, ch.UserID, ch.Off, &cleared, ch.ChangedAt); err != nil {
+			if err := applySwitch(ctx, s.q.WithTx(tx), ch.UserID, ch.Off, &cleared, ch.ChangedAt); err != nil {
 				return err
 			}
 		}
@@ -105,26 +99,23 @@ func (s *Store) ApplyChanges(ctx context.Context, changes []catalogv2.BrowsingHi
 // SetSwitch records a switch made on this site, ahead of the feed delivering
 // the same change.
 func (s *Store) SetSwitch(ctx context.Context, userID int, p catalogv2.BrowsingHistoryPrivacy, now time.Time) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return applySwitch(tx, userID, p.Off(), p.ClearedAt, now)
+	return database.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		return applySwitch(ctx, s.q.WithTx(tx), userID, p.Off(), p.ClearedAt, now)
 	})
 }
 
-func applySwitch(tx *gorm.DB, userID int, off bool, clearedAt *time.Time, changedAt time.Time) error {
-	if err := tx.Exec(`
-		INSERT INTO browsing_history_control (user_id, off, cleared_at, changed_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT (user_id) DO UPDATE
-		SET off = EXCLUDED.off, cleared_at = EXCLUDED.cleared_at, changed_at = EXCLUDED.changed_at`,
-		userID, off, clearedAt, changedAt,
-	).Error; err != nil {
+func applySwitch(ctx context.Context, q *sqlcgen.Queries, userID int, off bool, clearedAt *time.Time, changedAt time.Time) error {
+	if err := q.SetSwitch(ctx, sqlcgen.SetSwitchParams{
+		UserID: userID, Off: off, ClearedAt: clearedAt, ChangedAt: changedAt,
+	}); err != nil {
 		return fmt.Errorf("write browsing history switch for %d: %w", userID, err)
 	}
 	var err error
 	switch {
 	case off:
-		err = tx.Exec(`DELETE FROM resource_view_history WHERE user_id = ?`, userID).Error
+		err = q.ClearViews(ctx, userID)
 	case clearedAt != nil:
-		err = tx.Exec(`DELETE FROM resource_view_history WHERE user_id = ? AND last_viewed_at <= ?`, userID, *clearedAt).Error
+		err = q.ClearViewsUntil(ctx, sqlcgen.ClearViewsUntilParams{UserID: userID, ClearedAt: *clearedAt})
 	}
 	if err != nil {
 		return fmt.Errorf("erase browsing history for %d: %w", userID, err)
@@ -133,31 +124,13 @@ func applySwitch(tx *gorm.DB, userID int, off bool, clearedAt *time.Time, change
 }
 
 func (s *Store) PruneExpired(ctx context.Context, now time.Time) (int64, error) {
-	res := s.db.WithContext(ctx).Exec(
-		`DELETE FROM resource_view_history WHERE last_viewed_at <= ?`, now.Add(-retention))
-	return res.RowsAffected, res.Error
+	return s.q.PruneViews(ctx, now.Add(-retention))
 }
 
-func (s *Store) ChangesCursor(ctx context.Context) (string, error) {
-	var rows []string
-	if err := s.db.WithContext(ctx).Raw(
-		`SELECT COALESCE(last_cursor, '') FROM cron_state WHERE name = ?`, changesCronName,
-	).Scan(&rows).Error; err != nil {
-		return "", fmt.Errorf("read browsing history cursor: %w", err)
-	}
-	if len(rows) == 0 {
-		return "", nil
-	}
-	return rows[0], nil
-}
+func (s *Store) ChangesCursor(ctx context.Context) (string, error) { return s.cursor.Load(ctx) }
 
 func (s *Store) SaveChangesCursor(ctx context.Context, cursor string) error {
-	return s.db.WithContext(ctx).Exec(`
-		INSERT INTO cron_state(name, last_id, last_cursor, updated_at)
-		VALUES (?, 0, ?, NOW())
-		ON CONFLICT(name) DO UPDATE
-		SET last_cursor = EXCLUDED.last_cursor, updated_at = EXCLUDED.updated_at
-	`, changesCronName, cursor).Error
+	return s.cursor.Save(ctx, cursor)
 }
 
 func formatCursor(at time.Time, id int) string {

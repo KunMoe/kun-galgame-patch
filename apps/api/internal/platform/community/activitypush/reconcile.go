@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/communityclient"
 )
 
@@ -110,16 +109,12 @@ func (p *Pusher) loadStored(ctx context.Context) (map[string]communityclient.Sit
 
 // localKeys is every key this site could push, public now or not.
 func (p *Pusher) localKeys(ctx context.Context) ([]string, error) {
-	db := p.store.db.WithContext(ctx)
-	var resourceIDs []int
-	if err := db.Model(&patchModel.PatchResource{}).Order("id").Pluck("id", &resourceIDs).Error; err != nil {
+	resourceIDs, err := p.store.q.ListResourceIDs(ctx)
+	if err != nil {
 		return nil, err
 	}
-	var revs []revisionRow
-	if err := db.Model(&patchModel.PatchResourceRevision{}).
-		Select("resource_id", "actor_id", "created_at").
-		Where("actor_id > 0 AND action = ?", "updated").
-		Find(&revs).Error; err != nil {
+	revs, err := p.store.q.ListAllEdits(ctx)
+	if err != nil {
 		return nil, err
 	}
 

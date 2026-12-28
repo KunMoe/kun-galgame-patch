@@ -29,11 +29,11 @@ type Catalog interface {
 }
 
 type ratingStore interface {
-	Mirror(r *catalogv2.UserRating) (bool, error)
-	Drop(id int64) (bool, error)
-	DropUserWork(userID int, workID int64) error
-	Get(id int64) (Row, error)
-	ListByWork(workID int64, offset, limit int) ([]Row, int64, error)
+	Mirror(ctx context.Context, r *catalogv2.UserRating) (bool, error)
+	Drop(ctx context.Context, id int64) (bool, error)
+	DropUserWork(ctx context.Context, userID int, workID int64) error
+	Get(ctx context.Context, id int64) (Row, error)
+	ListByWork(ctx context.Context, workID int64, offset, limit int) ([]Row, int64, error)
 }
 
 type Service struct {
@@ -95,7 +95,7 @@ func (v Viewer) canDelete(r Row) bool {
 // List leaves out the ratings of authors OAuth marks banned or deleted; the
 // total still counts them.
 func (s *Service) List(ctx context.Context, workID int64, viewer Viewer, offset, limit int) ([]Item, int64, error) {
-	rows, total, err := s.store.ListByWork(workID, offset, limit)
+	rows, total, err := s.store.ListByWork(ctx, workID, offset, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -145,7 +145,7 @@ func (s *Service) Record(ctx context.Context, token string, workID int64) (*Reco
 	// A rating written on another site minutes ago may not have reached the
 	// mirror yet; the form shows it, so the list should too.
 	if rec.Rating != nil {
-		s.writeThrough(rec.Rating)
+		s.writeThrough(ctx, rec.Rating)
 	}
 	return recordOf(rec), nil
 }
@@ -190,11 +190,11 @@ func (s *Service) PutRecord(ctx context.Context, token string, userID int, workI
 		return nil, err
 	}
 	if after.Rating != nil {
-		s.writeThrough(after.Rating)
+		s.writeThrough(ctx, after.Rating)
 		if summaryChanged {
 			s.gate.ScanBg(gate.SubjectKindGalgameRating, after.Rating.ID, after.Rating.ShortSummary, userID, checkSkipped)
 		}
-	} else if err := s.store.DropUserWork(userID, workID); err != nil {
+	} else if err := s.store.DropUserWork(ctx, userID, workID); err != nil {
 		slog.Error("rating record: local copy not dropped; the mirror job will drop it",
 			"user_id", userID, "work_id", workID, "error", err)
 	}
@@ -205,7 +205,7 @@ func (s *Service) PutRecord(ctx context.Context, token string, userID int, workI
 // catalog.rating.moderate on the token itself, and its PERMISSION_REQUIRED
 // reaches the caller as it is.
 func (s *Service) Delete(ctx context.Context, token string, viewer Viewer, ratingID int64) error {
-	r, err := s.store.Get(ratingID)
+	r, err := s.store.Get(ctx, ratingID)
 	if err != nil {
 		return err
 	}
@@ -223,7 +223,7 @@ func (s *Service) Delete(ctx context.Context, token string, viewer Viewer, ratin
 	if err != nil {
 		return err
 	}
-	if _, err := s.store.Drop(r.ID); err != nil {
+	if _, err := s.store.Drop(ctx, r.ID); err != nil {
 		slog.Error("rating delete: local copy not dropped; the mirror job will drop it", "rating_id", r.ID, "error", err)
 	}
 	return nil
@@ -231,8 +231,8 @@ func (s *Service) Delete(ctx context.Context, token string, viewer Viewer, ratin
 
 // writeThrough lets the author read their own write at once; the mirror job
 // brings the same row within minutes, so a failure here is only logged.
-func (s *Service) writeThrough(r *catalogv2.UserRating) {
-	if _, err := s.store.Mirror(r); err != nil {
+func (s *Service) writeThrough(ctx context.Context, r *catalogv2.UserRating) {
+	if _, err := s.store.Mirror(ctx, r); err != nil {
 		slog.Error("rating write-through failed; the mirror job will bring it", "rating_id", r.ID, "error", err)
 	}
 }

@@ -31,7 +31,7 @@ func (h *PatchHandler) BotCoverage(c fiber.Ctx) error {
 	if err != nil {
 		return response.Error(c, err.(*errors.AppError))
 	}
-	coverage, err := h.service.ResourceCoverage(id)
+	coverage, err := h.service.ResourceCoverage(c.Context(), id)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,9 +19,8 @@ import (
 	"kun-galgame-patch-api/pkg/artifactclient"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -78,25 +79,14 @@ func fakeStorage(t *testing.T, body []byte) *artifactclient.Client {
 	return artifactclient.New(artifactclient.Config{BaseURL: art.URL, ClientID: "id", ClientSecret: "secret"})
 }
 
-func archiveDB(t *testing.T) *gorm.DB {
+func archiveDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT to_regclass('artifact_listing') IS NOT NULL`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 056: %v", err)
-	}
+	db := testdb.Open(t)
 	pages := []int{livePage, deletedPage, adultPage}
 	clean := func() {
-		db.Exec(`DELETE FROM patch WHERE id IN ?`, pages)
-		db.Exec(`DELETE FROM "user" WHERE id = ?`, testUser)
-		db.Exec(`DELETE FROM artifact_listing WHERE artifact_uuid IN ?`, []string{hostedUUID, disabledUUID, deletedUUID, adultUUID})
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id = ANY($1)`, pages)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, testUser)
+		testdb.Exec(t, db, `DELETE FROM artifact_listing WHERE artifact_uuid = ANY($1)`, []string{hostedUUID, disabledUUID, deletedUUID, adultUUID})
 	}
 	clean()
 	t.Cleanup(clean)
@@ -113,9 +103,7 @@ func archiveDB(t *testing.T) *gorm.DB {
 			(1499999964, 's3', '` + deletedUUID + `', 1499999960, 1499999962, 0, now(), now(), now()),
 			(1499999965, 's3', '` + adultUUID + `', 1499999960, 1499999963, 0, now(), now(), now())`,
 	} {
-		if err := db.Exec(q).Error; err != nil {
-			t.Fatal(err)
-		}
+		testdb.Exec(t, db, q)
 	}
 	return db
 }
@@ -140,15 +128,13 @@ func TestSweptListingServesTreeAndPreviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	var listed []string
-	if err := db.Raw(`SELECT artifact_uuid FROM artifact_listing WHERE artifact_uuid IN ? ORDER BY 1`,
-		[]string{hostedUUID, disabledUUID, deletedUUID, adultUUID}).Scan(&listed).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &listed, `SELECT artifact_uuid FROM artifact_listing WHERE artifact_uuid = ANY($1) ORDER BY 1`,
+		[]string{hostedUUID, disabledUUID, deletedUUID, adultUUID})
 	if strings.Join(listed, ",") != hostedUUID+","+adultUUID {
 		t.Errorf("the sweeper reads only public hosted files on live works, read %v (summary %+v)", listed, sum)
 	}
 
-	h := NewHandler(db, art)
+	h := NewHandler(db, patchRepo.New(db), art)
 	app := fiber.New()
 	app.Get("/resource/:id/files", h.Files)
 	app.Get("/resource/:id/files/content", h.FileContent)
@@ -199,17 +185,13 @@ func TestSweptListingServesTreeAndPreviews(t *testing.T) {
 		t.Errorf("a disabled resource's file is not read, got %d", status)
 	}
 
-	if err := db.Exec(`UPDATE patch_resource SET artifact_uuid = '' WHERE id = 1499999962`).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`UPDATE patch_resource SET artifact_uuid = '` + disabledUUID + `' WHERE id = 1499999961`).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Exec(t, db, `UPDATE patch_resource SET artifact_uuid = '' WHERE id = 1499999962`)
+	testdb.Exec(t, db, `UPDATE patch_resource SET artifact_uuid = '`+disabledUUID+`' WHERE id = 1499999961`)
 	if _, err := NewSweeper(db, art).Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	var orphan int64
-	db.Raw(`SELECT count(*) FROM artifact_listing WHERE artifact_uuid = ?`, hostedUUID).Scan(&orphan)
+	testdb.Read(t, db, &orphan, `SELECT count(*) FROM artifact_listing WHERE artifact_uuid = $1`, hostedUUID)
 	if orphan != 0 {
 		t.Error("a replaced file's listing is reclaimed")
 	}

@@ -69,20 +69,8 @@ func TestJSONArray_Value_NonEmpty(t *testing.T) {
 	arr := model.JSONArray{"x", "y"}
 	val, err := arr.Value()
 	require.NoError(t, err)
-	assert.Contains(t, string(val.([]byte)), "x")
-	assert.Contains(t, string(val.([]byte)), "y")
-}
-
-func TestPatch_TableName(t *testing.T) {
-	assert.Equal(t, "patch", model.Patch{}.TableName())
-}
-
-func TestPatchResource_TableName(t *testing.T) {
-	assert.Equal(t, "patch_resource", model.PatchResource{}.TableName())
-}
-
-func TestPatchComment_TableName(t *testing.T) {
-	assert.Equal(t, "patch_comment", model.PatchComment{}.TableName())
+	assert.Contains(t, val.(string), "x")
+	assert.Contains(t, val.(string), "y")
 }
 
 func TestNewPatchUser_CarriesCosmeticsOnTheWire(t *testing.T) {

@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -75,8 +76,8 @@ func (t Tiers) Validate() error {
 }
 
 type stringSettings interface {
-	GetString(key string) string
-	SetString(key, value string, updatedBy int) error
+	GetString(ctx context.Context, key string) string
+	SetString(ctx context.Context, key, value string, updatedBy int) error
 }
 
 // TierStore reads the tiers from site settings on every upload call; the
@@ -92,11 +93,11 @@ func NewTierStore(settings *settingService.Service) *TierStore {
 
 // Load falls back to DefaultTiers when nothing is stored, and per role when a
 // stored role fails validation, so a bad row never blocks uploads.
-func (s *TierStore) Load() Tiers {
+func (s *TierStore) Load(ctx context.Context) Tiers {
 	if s == nil || s.settings == nil {
 		return DefaultTiers
 	}
-	raw := s.settings.GetString(tiersSettingKey)
+	raw := s.settings.GetString(ctx, tiersSettingKey)
 	if raw == "" {
 		return DefaultTiers
 	}
@@ -118,7 +119,7 @@ func (s *TierStore) Load() Tiers {
 	return t
 }
 
-func (s *TierStore) Save(t Tiers, updatedBy int) error {
+func (s *TierStore) Save(ctx context.Context, t Tiers, updatedBy int) error {
 	if err := t.Validate(); err != nil {
 		return err
 	}
@@ -126,11 +127,11 @@ func (s *TierStore) Save(t Tiers, updatedBy int) error {
 	if err != nil {
 		return err
 	}
-	return s.settings.SetString(tiersSettingKey, string(raw), updatedBy)
+	return s.settings.SetString(ctx, tiersSettingKey, string(raw), updatedBy)
 }
 
 func (s *TierStore) For(c fiber.Ctx) constants.UploadTier {
-	t := s.Load()
+	t := s.Load(c.Context())
 	switch {
 	// ast-grep-ignore: staff-power-through-permission -- an upload quota tier follows the role, it grants no power
 	case middleware.IsAdmin(c):

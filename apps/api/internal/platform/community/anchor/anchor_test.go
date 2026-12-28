@@ -1,6 +1,7 @@
 package anchor
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -9,7 +10,7 @@ import (
 
 type stubOwner map[int]int
 
-func (s stubOwner) ResourcePatchIDs(resourceIDs []int) (map[int]int, error) {
+func (s stubOwner) ResourcePatchIDs(_ context.Context, resourceIDs []int) (map[int]int, error) {
 	out := map[int]int{}
 	for _, id := range resourceIDs {
 		out[id] = s[id]
@@ -19,7 +20,7 @@ func (s stubOwner) ResourcePatchIDs(resourceIDs []int) (map[int]int, error) {
 
 type failingOwner struct{}
 
-func (failingOwner) ResourcePatchIDs([]int) (map[int]int, error) {
+func (failingOwner) ResourcePatchIDs(context.Context, []int) (map[int]int, error) {
 	return nil, errors.New("connection refused")
 }
 
@@ -38,7 +39,7 @@ func TestResolveOnlyClaimsSiteLocalAnchors(t *testing.T) {
 		{communityclient.AnchorSiteGame, "moyu:12345"},
 	}
 
-	got, err := r.Resolve(refs)
+	got, err := r.Resolve(t.Context(), refs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestIsMoyuMatchesResolve(t *testing.T) {
 		if got := IsMoyu(tc.kind, tc.id); got != tc.want {
 			t.Errorf("IsMoyu(%d, %q) = %v, want %v", tc.kind, tc.id, got, tc.want)
 		}
-		got, err := r.Resolve([]Ref{{tc.kind, tc.id}})
+		got, err := r.Resolve(t.Context(), []Ref{{tc.kind, tc.id}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,10 +105,10 @@ func TestIsMoyuMatchesResolve(t *testing.T) {
 // good while its cursor moves on.
 func TestResolveFailsWhenTheResourceLookupFails(t *testing.T) {
 	r := New(nil, failingOwner{})
-	if _, err := r.Resolve([]Ref{{communityclient.AnchorSiteResource, "678"}}); err == nil {
+	if _, err := r.Resolve(t.Context(), []Ref{{communityclient.AnchorSiteResource, "678"}}); err == nil {
 		t.Fatal("a failed resource lookup resolved")
 	}
-	if _, err := r.Resolve([]Ref{{communityclient.AnchorSiteGame, "42"}}); err != nil {
+	if _, err := r.Resolve(t.Context(), []Ref{{communityclient.AnchorSiteGame, "42"}}); err != nil {
 		t.Fatalf("a game wall needs no lookup, got %v", err)
 	}
 }

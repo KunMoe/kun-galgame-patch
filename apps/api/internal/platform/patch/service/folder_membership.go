@@ -234,9 +234,9 @@ func (s *PatchService) settleFavoriteSideEffects(ctx context.Context, patchID, u
 	if removed {
 		delta, event = -1, "unfavorited"
 	}
-	s.repo.UpdateCount(patchID, "favorite_count", delta)
+	s.settle(ctx, "favorite_count", patchID, s.repo.AddFavoriteCount(ctx, patchID, delta))
 
-	patch, err := s.repo.GetPatchDetail(patchID)
+	patch, err := s.repo.GetPatch(ctx, patchID)
 	if err != nil || patch == nil || patch.UserID == 0 || patch.UserID == userID {
 		return
 	}
