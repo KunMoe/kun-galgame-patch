@@ -12,7 +12,7 @@ import (
 	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 type DocHandler struct {
@@ -32,7 +32,7 @@ func docID(c fiber.Ctx) (int, *apperrors.AppError) {
 }
 
 func (h *DocHandler) ListPosts(c fiber.Ctx) error {
-	out, err := h.svc.List()
+	out, err := h.svc.List(c.Context())
 	if err != nil {
 		return response.Error(c, apperrors.ErrInternal(""))
 	}
@@ -40,7 +40,7 @@ func (h *DocHandler) ListPosts(c fiber.Ctx) error {
 }
 
 func (h *DocHandler) ListPinnedPosts(c fiber.Ctx) error {
-	items, err := h.svc.ListPinned()
+	items, err := h.svc.ListPinned(c.Context())
 	if err != nil {
 		return response.Error(c, apperrors.ErrInternal(""))
 	}
@@ -52,9 +52,9 @@ func (h *DocHandler) GetPost(c fiber.Ctx) error {
 	if slug == "" {
 		return response.Error(c, apperrors.ErrBadRequest("slug 不能为空"))
 	}
-	out, err := h.svc.GetPost(slug)
+	out, err := h.svc.GetPost(c.Context(), slug)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return response.Error(c, apperrors.ErrNotFound("文档不存在"))
 		}
 		return response.Error(c, apperrors.ErrInternal(""))
@@ -65,13 +65,13 @@ func (h *DocHandler) GetPost(c fiber.Ctx) error {
 func (h *DocHandler) IncrementView(c fiber.Ctx) error {
 	slug := c.Query("slug")
 	if slug != "" {
-		h.svc.IncrementViewBySlug(slug)
+		h.svc.IncrementViewBySlug(c.Context(), slug)
 	}
 	return response.OKMessage(c, "OK")
 }
 
 func (h *DocHandler) AdminListPosts(c fiber.Ctx) error {
-	items, err := h.svc.ListAdmin()
+	items, err := h.svc.ListAdmin(c.Context())
 	if err != nil {
 		return response.Error(c, apperrors.ErrInternal(""))
 	}
@@ -83,9 +83,9 @@ func (h *DocHandler) AdminGetPost(c fiber.Ctx) error {
 	if appErr != nil {
 		return response.Error(c, appErr)
 	}
-	out, err := h.svc.GetForEdit(id)
+	out, err := h.svc.GetForEdit(c.Context(), id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return response.Error(c, apperrors.ErrNotFound("文档不存在"))
 		}
 		return response.Error(c, apperrors.ErrInternal(""))
@@ -115,9 +115,9 @@ func (h *DocHandler) UpdatePost(c fiber.Ctx) error {
 	if err := utils.ParseAndValidate(c, &req); err != nil {
 		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
 	}
-	doc, err := h.svc.Update(id, req)
+	doc, err := h.svc.Update(c.Context(), id, req)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return response.Error(c, apperrors.ErrNotFound("文档不存在"))
 		}
 		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
@@ -130,7 +130,7 @@ func (h *DocHandler) DeletePost(c fiber.Ctx) error {
 	if appErr != nil {
 		return response.Error(c, appErr)
 	}
-	if err := h.svc.Delete(id); err != nil {
+	if err := h.svc.Delete(c.Context(), id); err != nil {
 		return response.Error(c, apperrors.ErrInternal(""))
 	}
 	return response.OKMessage(c, "删除成功")

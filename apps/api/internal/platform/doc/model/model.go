@@ -7,28 +7,26 @@ import (
 )
 
 type Doc struct {
-	ID              int64     `gorm:"primaryKey;autoIncrement" json:"id"`
-	Slug            string    `gorm:"size:255;not null;uniqueIndex" json:"slug"`
-	Category        string    `gorm:"size:64;not null;default:''" json:"category"`
-	Title           string    `gorm:"size:255;not null;default:''" json:"title"`
-	Banner          string    `gorm:"size:512;not null;default:''" json:"banner"`
-	BannerImageHash string    `gorm:"column:banner_image_hash;type:char(64);not null;default:''" json:"banner_image_hash"`
-	Description     string    `gorm:"type:text;not null;default:''" json:"description"`
-	Date            string    `gorm:"size:32;not null;default:''" json:"date"`
-	AuthorUID       int       `gorm:"column:author_uid;not null;default:0" json:"author_uid"`
-	AuthorName      string    `gorm:"size:255;not null;default:''" json:"author_name"`
-	AuthorAvatar    string    `gorm:"size:512;not null;default:''" json:"author_avatar"`
-	AuthorHomepage  string    `gorm:"size:512;not null;default:''" json:"author_homepage"`
-	Pin             bool      `gorm:"not null;default:false" json:"pin"`
-	Content         string    `gorm:"type:text;not null;default:''" json:"content"`
-	Status          int       `gorm:"not null;default:1" json:"status"`
-	View            int       `gorm:"not null;default:0" json:"view"`
-	UserID          int       `gorm:"not null;default:0" json:"user_id"`
-	CreatedAt       time.Time `gorm:"autoCreateTime" json:"created_at"`
-	UpdatedAt       time.Time `gorm:"autoUpdateTime" json:"updated_at"`
+	ID              int64     `json:"id"`
+	Slug            string    `json:"slug"`
+	Category        string    `json:"category"`
+	Title           string    `json:"title"`
+	Banner          string    `json:"banner"`
+	BannerImageHash string    `json:"banner_image_hash"`
+	Description     string    `json:"description"`
+	Date            string    `json:"date"`
+	AuthorUID       int       `json:"author_uid"`
+	AuthorName      string    `json:"author_name"`
+	AuthorAvatar    string    `json:"author_avatar"`
+	AuthorHomepage  string    `json:"author_homepage"`
+	Pin             bool      `json:"pin"`
+	Content         string    `json:"content"`
+	Status          int       `json:"status"`
+	View            int       `json:"view"`
+	UserID          int       `json:"user_id"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
-
-func (Doc) TableName() string { return "doc" }
 
 const (
 	StatusDraft     = 0
