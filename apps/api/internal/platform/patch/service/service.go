@@ -13,6 +13,7 @@ import (
 	"kun-galgame-patch-api/internal/infrastructure/markdown"
 	"kun-galgame-patch-api/internal/platform/favorite"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/internal/platform/patch/repository"
@@ -20,7 +21,6 @@ import (
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/moemoepoint"
 	"kun-galgame-patch-api/pkg/userclient"
-	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -83,7 +83,7 @@ func (s *PatchService) createPatchRow(ctx context.Context, userID, galgameID int
 
 	var releaseDate *time.Time
 	if env, gErr := s.galgame.GetGalgame(ctx, galgameID, ""); gErr == nil && env != nil && env.Galgame.ReleaseDate != nil {
-		releaseDate = utils.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
+		releaseDate = filter.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
 	}
 
 	if err := s.repo.CreatePatch(ctx, &model.Patch{
