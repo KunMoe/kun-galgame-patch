@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"context"
 	"testing"
 
 	"kun-galgame-patch-api/internal/constants"
@@ -8,8 +9,8 @@ import (
 
 type fakeSettings map[string]string
 
-func (f fakeSettings) GetString(key string) string { return f[key] }
-func (f fakeSettings) SetString(key, value string, _ int) error {
+func (f fakeSettings) GetString(_ context.Context, key string) string { return f[key] }
+func (f fakeSettings) SetString(_ context.Context, key, value string, _ int) error {
 	f[key] = value
 	return nil
 }
@@ -44,32 +45,32 @@ func TestValidate(t *testing.T) {
 
 func TestLoadFallsBackPerRoleAndRoundTrips(t *testing.T) {
 	s := &TierStore{settings: fakeSettings{}}
-	if got := s.Load(); got != DefaultTiers {
+	if got := s.Load(t.Context()); got != DefaultTiers {
 		t.Fatalf("empty setting = %+v, want defaults", got)
 	}
 
 	s.settings = fakeSettings{tiersSettingKey: `{"user":{"max_file_gib":5,"daily_gib":50},"creator":{"max_file_gib":99,"daily_gib":1}}`}
-	got := s.Load()
+	got := s.Load(t.Context())
 	if got.User != (TierSetting{5, 50}) || got.Creator != DefaultTiers.Creator || got.Admin != DefaultTiers.Admin {
 		t.Fatalf("partial / invalid setting = %+v", got)
 	}
 
 	s.settings = fakeSettings{tiersSettingKey: `not json`}
-	if got := s.Load(); got != DefaultTiers {
+	if got := s.Load(t.Context()); got != DefaultTiers {
 		t.Fatalf("broken setting = %+v, want defaults", got)
 	}
 
 	want := DefaultTiers
 	want.User = TierSetting{MaxFileGiB: 8, DailyGiB: 80}
-	if err := s.Save(want, 1); err != nil {
+	if err := s.Save(t.Context(), want, 1); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Load(); got != want {
+	if got := s.Load(t.Context()); got != want {
 		t.Fatalf("round trip = %+v, want %+v", got, want)
 	}
 	bad := DefaultTiers
 	bad.Admin.MaxFileGiB = 0
-	if err := s.Save(bad, 1); err == nil {
+	if err := s.Save(t.Context(), bad, 1); err == nil {
 		t.Fatal("an invalid tier was saved")
 	}
 }

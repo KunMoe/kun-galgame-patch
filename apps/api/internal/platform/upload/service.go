@@ -12,23 +12,23 @@ import (
 	"time"
 
 	"kun-galgame-patch-api/internal/constants"
-	authModel "kun-galgame-patch-api/internal/platform/auth/model"
-	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/upload/sqlcgen"
 	"kun-galgame-patch-api/pkg/artifactclient"
 	apperrors "kun-galgame-patch-api/pkg/errors"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
-	"gorm.io/gorm"
 )
 
 type Service struct {
 	art *artifactclient.Client
-	db  *gorm.DB
+	q   *sqlcgen.Queries
 	rdb *redis.Client
 }
 
-func New(art *artifactclient.Client, db *gorm.DB, rdb *redis.Client) *Service {
-	return &Service{art: art, db: db, rdb: rdb}
+func New(art *artifactclient.Client, db database.Conn, rdb *redis.Client) *Service {
+	return &Service{art: art, q: sqlcgen.New(db), rdb: rdb}
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -88,7 +88,7 @@ func (s *Service) RequireOwner(ctx context.Context, uuid string, userID int) err
 
 const oneGiB int64 = 1024 * 1024 * 1024
 
-func (s *Service) validatePreUpload(userID int, fileName string, declaredSize int64, tier constants.UploadTier) error {
+func (s *Service) validatePreUpload(ctx context.Context, userID int, fileName string, declaredSize int64, tier constants.UploadTier) error {
 	if declaredSize <= 0 || declaredSize > tier.MaxFileSize {
 		return apperrors.ErrBadRequest(fmt.Sprintf("文件大小超过 %d GB 上限", tier.MaxFileSize/oneGiB))
 	}
@@ -99,26 +99,22 @@ func (s *Service) validatePreUpload(userID int, fileName string, declaredSize in
 	if tier.DailyLimit == constants.UnlimitedDailyUpload {
 		return nil
 	}
-	var user authModel.User
-	if err := s.db.Select("daily_upload_size").First(&user, userID).Error; err != nil {
+	used, err := s.q.GetDailyUpload(ctx, userID)
+	if err != nil {
 		return fmt.Errorf("read daily upload size: %w", err)
 	}
-	if user.DailyUploadSize+declaredSize > tier.DailyLimit {
+	if used+declaredSize > tier.DailyLimit {
 		return apperrors.ErrBadRequest(fmt.Sprintf("超过今日上传限额 (%d GB)", tier.DailyLimit/oneGiB))
 	}
 	return nil
 }
 
-func (s *Service) DailyUsed(userID int) (int64, error) {
-	var user authModel.User
-	err := s.db.Select("daily_upload_size").Take(&user, userID).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, nil
-	}
-	if err != nil {
+func (s *Service) DailyUsed(ctx context.Context, userID int) (int64, error) {
+	used, err := s.q.GetDailyUpload(ctx, userID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("read daily upload size: %w", err)
 	}
-	return user.DailyUploadSize, nil
+	return used, nil
 }
 
 const dailyImageLimit = 50
@@ -128,29 +124,25 @@ var errDailyImageLimit = errors.New("今日图片上传次数已达上限")
 // ReserveDailyImage spends one of the reader's daily image uploads before the
 // upload runs: checking first and counting afterwards let concurrent uploads
 // all pass the check.
-func (s *Service) ReserveDailyImage(userID int) error {
-	res := s.db.Model(&authModel.User{}).
-		Where("id = ? AND daily_image_count < ?", userID, dailyImageLimit).
-		UpdateColumn("daily_image_count", gorm.Expr("daily_image_count + 1"))
-	if res.Error != nil {
-		return fmt.Errorf("reserve daily image: %w", res.Error)
+func (s *Service) ReserveDailyImage(ctx context.Context, userID int) error {
+	n, err := s.q.ReserveDailyImage(ctx, sqlcgen.ReserveDailyImageParams{ID: userID, DailyLimit: dailyImageLimit})
+	if err != nil {
+		return fmt.Errorf("reserve daily image: %w", err)
 	}
-	if res.RowsAffected == 0 {
+	if n == 0 {
 		return errDailyImageLimit
 	}
 	return nil
 }
 
-func (s *Service) ReleaseDailyImage(userID int) {
-	if err := s.db.Model(&authModel.User{}).
-		Where("id = ? AND daily_image_count > 0", userID).
-		UpdateColumn("daily_image_count", gorm.Expr("daily_image_count - 1")).Error; err != nil {
+func (s *Service) ReleaseDailyImage(ctx context.Context, userID int) {
+	if err := s.q.ReleaseDailyImage(context.WithoutCancel(ctx), userID); err != nil {
 		slog.Warn("release daily image reservation failed", "user_id", userID, "error", err)
 	}
 }
 
 func (s *Service) Init(ctx context.Context, userID int, tier constants.UploadTier, req InitRequest) (*InitResponse, error) {
-	if err := s.validatePreUpload(userID, req.FileName, req.FileSize, tier); err != nil {
+	if err := s.validatePreUpload(ctx, userID, req.FileName, req.FileSize, tier); err != nil {
 		return nil, err
 	}
 
@@ -236,17 +228,15 @@ func (s *Service) deductQuotaOnce(ctx context.Context, userID int, uuid string, 
 	}
 
 	limited := tier.DailyLimit != constants.UnlimitedDailyUpload
-	q := s.db.WithContext(ctx).Model(&authModel.User{}).Where("id = ?", userID)
-	if limited {
-		q = q.Where("daily_upload_size + ? <= ?", size, tier.DailyLimit)
-	}
-	res := q.UpdateColumn("daily_upload_size", gorm.Expr("daily_upload_size + ?", size))
-	if res.Error != nil {
+	n, err := s.q.SpendDailyUpload(ctx, sqlcgen.SpendDailyUploadParams{
+		ID: userID, Size: size, Unlimited: !limited, DailyLimit: tier.DailyLimit,
+	})
+	if err != nil {
 		s.unmarkComplete(uuid)
-		slog.Error("upload complete: quota not deducted", "artifact_uuid", uuid, "user_id", userID, "error", res.Error)
+		slog.Error("upload complete: quota not deducted", "artifact_uuid", uuid, "user_id", userID, "error", err)
 		return nil
 	}
-	if limited && res.RowsAffected == 0 {
+	if limited && n == 0 {
 		s.unmarkComplete(uuid)
 		if err := s.art.Delete(context.WithoutCancel(ctx), uuid); err != nil {
 			slog.Warn("upload complete: deleting the over-quota upload failed", "artifact_uuid", uuid, "error", err)
@@ -298,13 +288,11 @@ func (s *Service) Abort(ctx context.Context, userID int, req AbortRequest) error
 	if err := s.RequireOwner(ctx, req.ArtifactUUID, userID); err != nil {
 		return err
 	}
-	var inUse int64
-	if err := s.db.Model(&patchModel.PatchResource{}).
-		Where("artifact_uuid = ?", req.ArtifactUUID).
-		Count(&inUse).Error; err != nil {
+	inUse, err := s.q.IsArtifactInUse(ctx, req.ArtifactUUID)
+	if err != nil {
 		return fmt.Errorf("check artifact usage: %w", err)
 	}
-	if inUse > 0 {
+	if inUse {
 		return errArtifactInUse
 	}
 	if err := s.art.Delete(ctx, req.ArtifactUUID); err != nil && !errors.Is(err, artifactclient.ErrNotFound) {
