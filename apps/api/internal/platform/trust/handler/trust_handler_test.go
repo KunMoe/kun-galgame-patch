@@ -13,12 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/testutil"
+
 	"kun-galgame-patch-api/internal/platform/trust/dto"
 	"kun-galgame-patch-api/internal/platform/trust/service"
 	"kun-galgame-patch-api/pkg/trustclient"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type fakeEnforcer struct {
@@ -46,12 +45,9 @@ func trustServer(t *testing.T, status int, body string) *service.TrustService {
 	}), "moyu")
 }
 
-func do(t *testing.T, app *fiber.App, req *http.Request) (int, int) {
+func do(t *testing.T, app *testutil.TestApp, req *http.Request) (int, int) {
 	t.Helper()
-	res, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := app.Test(req)
 	raw, _ := io.ReadAll(res.Body)
 	var body struct {
 		Code int `json:"code"`
@@ -62,7 +58,7 @@ func do(t *testing.T, app *fiber.App, req *http.Request) (int, int) {
 
 func callback(body []byte, sign string) *http.Request {
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	req := httptest.NewRequest(http.MethodPost, "/cb", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/trust/callback", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Trust-Timestamp", ts)
 	req.Header.Set("X-Trust-Signature", trustclient.SignPayload(sign, ts, body))
@@ -74,8 +70,8 @@ func TestCallback(t *testing.T) {
 
 	t.Run("applies a signed disposition", func(t *testing.T) {
 		enf := &fakeEnforcer{}
-		app := fiber.New()
-		app.Post("/cb", middleware.BodyLimit(16*1024), NewTrustHandler(nil, enf, secret).Callback)
+		app := testutil.NewTestApp(t)
+		NewTrustHandler(nil, enf, secret).Register(app.Router)
 		if status, _ := do(t, app, callback(body, secret)); status != 200 {
 			t.Fatalf("status = %d", status)
 		}
@@ -86,16 +82,16 @@ func TestCallback(t *testing.T) {
 
 	t.Run("refuses a forged one", func(t *testing.T) {
 		enf := &fakeEnforcer{}
-		app := fiber.New()
-		app.Post("/cb", NewTrustHandler(nil, enf, secret).Callback)
+		app := testutil.NewTestApp(t)
+		NewTrustHandler(nil, enf, secret).Register(app.Router)
 		if status, _ := do(t, app, callback(body, "other")); status != 401 || len(enf.got) != 0 {
 			t.Fatalf("status = %d, applied %d", status, len(enf.got))
 		}
 	})
 
 	t.Run("a failed enforcement asks infra to redeliver", func(t *testing.T) {
-		app := fiber.New()
-		app.Post("/cb", NewTrustHandler(nil, &fakeEnforcer{err: stderrors.New("db down")}, secret).Callback)
+		app := testutil.NewTestApp(t)
+		NewTrustHandler(nil, &fakeEnforcer{err: stderrors.New("db down")}, secret).Register(app.Router)
 		if status, _ := do(t, app, callback(body, secret)); status != 500 {
 			t.Fatalf("status = %d, want 500", status)
 		}
@@ -103,8 +99,8 @@ func TestCallback(t *testing.T) {
 
 	t.Run("an oversized body never reaches the verifier", func(t *testing.T) {
 		enf := &fakeEnforcer{}
-		app := fiber.New()
-		app.Post("/cb", middleware.BodyLimit(16*1024), NewTrustHandler(nil, enf, secret).Callback)
+		app := testutil.NewTestApp(t)
+		NewTrustHandler(nil, enf, secret).Register(app.Router)
 		big := []byte(`{"reason_code":"` + strings.Repeat("x", 20*1024) + `"}`)
 		if status, _ := do(t, app, callback(big, secret)); status != 413 || len(enf.got) != 0 {
 			t.Fatalf("status = %d, applied %d", status, len(enf.got))
@@ -128,9 +124,9 @@ func TestAdminFailuresNeverLogTheModeratorOut(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewTrustHandler(trustServer(t, tc.status, tc.body), &fakeEnforcer{}, secret)
-			app := fiber.New()
-			app.Get("/items/:id", h.GetReviewItem)
-			status, code := do(t, app, httptest.NewRequest(http.MethodGet, "/items/3", nil))
+			app := testutil.NewTestApp(t)
+			h.RegisterAdmin(app.User())
+			status, code := do(t, app, testutil.SignIn(httptest.NewRequest(http.MethodGet, "/admin/trust/review-items/3", nil), app.CreateTestSession(t, 1, "admin")))
 			if status != tc.want || code != tc.code {
 				t.Fatalf("got %d/%d, want %d/%d", status, code, tc.want, tc.code)
 			}
@@ -141,17 +137,17 @@ func TestAdminFailuresNeverLogTheModeratorOut(t *testing.T) {
 func TestReasons(t *testing.T) {
 	t.Run("a credential failure is a 500, not the seeded list", func(t *testing.T) {
 		h := NewTrustHandler(trustServer(t, 401, `{"code":10001,"message":"未授权，请先登录"}`), &fakeEnforcer{}, secret)
-		app := fiber.New()
-		app.Get("/reasons", h.GetReasons)
-		if status, code := do(t, app, httptest.NewRequest(http.MethodGet, "/reasons", nil)); status != 500 || code != 50000 {
+		app := testutil.NewTestApp(t)
+		h.Register(app.Router)
+		if status, code := do(t, app, testutil.SignIn(httptest.NewRequest(http.MethodGet, "/report/reasons", nil), app.CreateTestSession(t, 1))); status != 500 || code != 50000 {
 			t.Fatalf("got %d/%d", status, code)
 		}
 	})
 	t.Run("an outage serves the seeded list", func(t *testing.T) {
 		h := NewTrustHandler(trustServer(t, 503, `<html>unavailable</html>`), &fakeEnforcer{}, secret)
-		app := fiber.New()
-		app.Get("/reasons", h.GetReasons)
-		if status, code := do(t, app, httptest.NewRequest(http.MethodGet, "/reasons", nil)); status != 200 || code != 0 {
+		app := testutil.NewTestApp(t)
+		h.Register(app.Router)
+		if status, code := do(t, app, testutil.SignIn(httptest.NewRequest(http.MethodGet, "/report/reasons", nil), app.CreateTestSession(t, 1))); status != 200 || code != 0 {
 			t.Fatalf("got %d/%d", status, code)
 		}
 	})
