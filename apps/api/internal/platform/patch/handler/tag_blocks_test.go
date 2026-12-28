@@ -8,11 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"kun-galgame-patch-api/internal/middleware"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/testutil"
 	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
-	"kun-galgame-patch-api/pkg/config"
 )
 
 type tagBlockUpstream struct {
@@ -54,10 +52,7 @@ func tagBlockApp(t *testing.T, fake *tagBlockUpstream) (*testutil.TestApp, strin
 	t.Cleanup(srv.Close)
 	h := New(nil, galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil)
 	ta := testutil.NewTestApp(t)
-	auth := middleware.Auth(ta.RDB, config.OAuthConfig{})
-	ta.App.Get("/tag-block", auth, h.MyTagBlocks)
-	ta.App.Put("/tag-block/:tagId", auth, h.PutTagBlock)
-	ta.App.Delete("/tag-block/:tagId", auth, h.DeleteTagBlock)
+	h.Register(ta.Router)
 	return ta, ta.CreateTestSession(t, 42)
 }
 
@@ -98,8 +93,8 @@ func TestTagBlockProxyRefusals(t *testing.T) {
 		status                   int
 		message                  string
 	}{
-		{"an unknown mode never leaves", "", "/tag-block/42", `{"mode":"subtree"}`, http.StatusBadRequest, "未知的屏蔽方式"},
-		{"a bad tag id never leaves", "", "/tag-block/abc", "", http.StatusBadRequest, "无效的标签 ID"},
+		{"an unknown mode never leaves", "", "/tag-block/42", `{"mode":"subtree"}`, http.StatusBadRequest, "mode: expected value to be one of"},
+		{"a bad tag id never leaves", "", "/tag-block/abc", "", http.StatusBadRequest, "id: invalid integer"},
 		{"catalog has no such tag", "NOT_FOUND", "/tag-block/42", "", http.StatusNotFound, "标签不存在"},
 		{"the account is at the cap", "VALIDATION_FAILED", "/tag-block/42", "", http.StatusUnprocessableEntity, "最多屏蔽 100 个标签"},
 	} {
