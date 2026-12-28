@@ -1,138 +1,138 @@
 package normalize
 
 import (
+	"context"
 	"errors"
-	"strconv"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
+	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/internal/platform/upload"
 	apperrors "kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-type Handler struct{ svc *Service }
+type Handler struct {
+	svc       *Service
+	botUserID int
+}
 
-func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
-
-func resourceID(c fiber.Ctx) (int, bool) {
-	id, err := strconv.Atoi(c.Params("id"))
-	return id, err == nil && id > 0
+func NewHandler(svc *Service, botUserID int) *Handler {
+	return &Handler{svc: svc, botUserID: botUserID}
 }
 
 type ClaimRequest struct {
-	Limit       int   `json:"limit" validate:"omitempty,min=1,max=20"`
-	ResourceIDs []int `json:"resource_ids" validate:"omitempty,max=20,dive,min=1"`
+	Limit       int   `json:"limit" required:"false" minimum:"0" maximum:"20"`
+	ResourceIDs []int `json:"resource_ids" required:"false" nullable:"true" maxItems:"20"`
 }
 
-func (h *Handler) Claim(c fiber.Ctx) error {
-	var req ClaimRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
+type claimed struct {
+	Items []Job `json:"items"`
+}
+
+type claimInput struct {
+	Body ClaimRequest
+}
+
+func (h *Handler) Claim(ctx context.Context, in *claimInput) (*claimed, error) {
+	if in.Body.Limit == 0 {
+		in.Body.Limit = 1
 	}
-	if req.Limit == 0 {
-		req.Limit = 1
-	}
-	jobs, err := h.svc.Claim(c.Context(), min(req.Limit, MaxClaim), req.ResourceIDs)
+	jobs, err := h.svc.Claim(ctx, min(in.Body.Limit, MaxClaim), in.Body.ResourceIDs)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	return response.OK(c, fiber.Map{"items": jobs})
+	return &claimed{Items: jobs}, nil
 }
 
-func (h *Handler) Complete(c fiber.Ctx, botUserID int) error {
-	id, ok := resourceID(c)
-	if !ok {
-		return response.Error(c, apperrors.ErrBadRequest("invalid resource id"))
-	}
-	var req CompleteRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
-	}
-	if req.ArchiveComment != nil {
-		if err := CheckComment(*req.ArchiveComment); err != nil {
-			return response.Error(c, apperrors.ErrBadRequest(err.Error()))
+type completeInput struct {
+	httpapi.PathID
+	Body CompleteRequest
+}
+
+func (h *Handler) Complete(ctx context.Context, in *completeInput) (*model.PatchResourceNormalize, error) {
+	if in.Body.ArchiveComment != nil {
+		if err := CheckComment(*in.Body.ArchiveComment); err != nil {
+			return nil, apperrors.ErrBadRequest(err.Error())
 		}
 	}
-	out, err := h.svc.Complete(c.Context(), id, botUserID, req)
+	out, err := h.svc.Complete(ctx, in.ID, h.botUserID, in.Body)
 	switch {
 	case err == nil:
-		return response.OK(c, out)
+		return out, nil
 	case errors.Is(err, ErrResourceNotFound):
-		return response.Error(c, apperrors.ErrNotFound(err.Error()))
+		return nil, apperrors.ErrNotFound(err.Error())
 	case errors.Is(err, ErrSourceChanged), errors.Is(err, ErrAlreadyDone):
-		return response.Error(c, apperrors.ErrConflict(err.Error()))
+		return nil, apperrors.ErrConflict(err.Error())
 	case errors.Is(err, ErrArtifactUnusable):
-		return response.Error(c, apperrors.ErrValidation(err.Error()))
+		return nil, apperrors.ErrValidation(err.Error())
 	case errors.Is(err, upload.ErrNotUploadOwner):
-		return response.Error(c, apperrors.ErrValidation("artifact_uuid is not an upload the bot started in the last 7 days"))
+		return nil, apperrors.ErrValidation("artifact_uuid is not an upload the bot started in the last 7 days")
 	default:
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
 }
 
-func (h *Handler) Fail(c fiber.Ctx) error {
-	id, ok := resourceID(c)
-	if !ok {
-		return response.Error(c, apperrors.ErrBadRequest("invalid resource id"))
-	}
-	var req FailRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
-	}
-	err := h.svc.Fail(c.Context(), id, req)
+type recorded struct {
+	ResourceID         int    `json:"resource_id"`
+	SourceArtifactUUID string `json:"source_artifact_uuid"`
+}
+
+type failInput struct {
+	httpapi.PathID
+	Body FailRequest
+}
+
+func (h *Handler) Fail(ctx context.Context, in *failInput) (*recorded, error) {
+	err := h.svc.Fail(ctx, in.ID, in.Body)
 	switch {
 	case err == nil:
-		return response.OK(c, fiber.Map{"resource_id": id, "source_artifact_uuid": req.SourceArtifactUUID})
+		return &recorded{ResourceID: in.ID, SourceArtifactUUID: in.Body.SourceArtifactUUID}, nil
 	case errors.Is(err, ErrAlreadyDone):
-		return response.Error(c, apperrors.ErrConflict(err.Error()))
+		return nil, apperrors.ErrConflict(err.Error())
 	case errors.Is(err, ErrNoJob):
-		return response.Error(c, apperrors.ErrNotFound(err.Error()))
+		return nil, apperrors.ErrNotFound(err.Error())
 	default:
-		return response.Error(c, apperrors.ErrInternal(""))
+		return nil, apperrors.ErrInternal("")
 	}
 }
 
 type CommentListQuery struct {
-	Limit int    `query:"limit" validate:"omitempty,min=1,max=50"`
-	After string `query:"after" validate:"omitempty,uuid"`
+	Limit int    `query:"limit" minimum:"1" maximum:"50"`
+	After string `query:"after" format:"uuid"`
 }
 
-func (h *Handler) CommentSources(c fiber.Ctx) error {
-	var q CommentListQuery
-	if err := utils.ParseQueryAndValidate(c, &q); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
+type commentSources struct {
+	Items []CommentSource `json:"items"`
+	Next  string          `json:"next"`
+}
+
+func (h *Handler) CommentSources(ctx context.Context, in *CommentListQuery) (*commentSources, error) {
+	if in.Limit == 0 {
+		in.Limit = MaxCommentList
 	}
-	if q.Limit == 0 {
-		q.Limit = MaxCommentList
-	}
-	items, next, err := h.svc.CommentSources(c.Context(), q.Limit, q.After)
+	items, next, err := h.svc.CommentSources(ctx, in.Limit, in.After)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	return response.OK(c, fiber.Map{"items": items, "next": next})
+	return &commentSources{Items: items, Next: next}, nil
 }
 
-func (h *Handler) RecordComment(c fiber.Ctx) error {
-	id, ok := resourceID(c)
-	if !ok {
-		return response.Error(c, apperrors.ErrBadRequest("invalid resource id"))
+type recordCommentInput struct {
+	httpapi.PathID
+	Body CommentRequest
+}
+
+func (h *Handler) RecordComment(ctx context.Context, in *recordCommentInput) (*recorded, error) {
+	if err := CheckComment(in.Body.ArchiveComment); err != nil {
+		return nil, apperrors.ErrBadRequest(err.Error())
 	}
-	var req CommentRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
-	}
-	if err := CheckComment(req.ArchiveComment); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
-	}
-	err := h.svc.RecordComment(c.Context(), id, req)
+	err := h.svc.RecordComment(ctx, in.ID, in.Body)
 	switch {
 	case err == nil:
-		return response.OK(c, fiber.Map{"resource_id": id, "source_artifact_uuid": req.SourceArtifactUUID})
+		return &recorded{ResourceID: in.ID, SourceArtifactUUID: in.Body.SourceArtifactUUID}, nil
 	case errors.Is(err, ErrNoJob):
-		return response.Error(c, apperrors.ErrNotFound("no normalize job for source_artifact_uuid on this resource"))
+		return nil, apperrors.ErrNotFound("no normalize job for source_artifact_uuid on this resource")
 	default:
-		return response.Error(c, apperrors.ErrInternal(""))
+		return nil, apperrors.ErrInternal("")
 	}
 }

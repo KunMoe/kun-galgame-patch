@@ -228,18 +228,18 @@ func (s *Service) release(rows []claimedRow) {
 }
 
 type CompleteRequest struct {
-	ArtifactUUID       string `json:"artifact_uuid" validate:"required,uuid"`
-	SourceArtifactUUID string `json:"source_artifact_uuid" validate:"required,uuid"`
-	Filename           string `json:"filename" validate:"required,max=255"`
-	Bytes              int64  `json:"bytes" validate:"required,min=1"`
-	Blake3             string `json:"blake3" validate:"required,len=64,hexadecimal,lowercase"`
-	FileCount          int    `json:"file_count" validate:"required,min=1"`
-	HasArchives        bool   `json:"has_archives"`
-	Password           string `json:"password" validate:"max=1007"`
+	ArtifactUUID       string `json:"artifact_uuid" minLength:"1" format:"uuid"`
+	SourceArtifactUUID string `json:"source_artifact_uuid" minLength:"1" format:"uuid"`
+	Filename           string `json:"filename" minLength:"1" maxLength:"255"`
+	Bytes              int64  `json:"bytes" minimum:"1"`
+	Blake3             string `json:"blake3" pattern:"^[0-9a-f]{64}$"`
+	FileCount          int    `json:"file_count" minimum:"1"`
+	HasArchives        bool   `json:"has_archives" required:"false"`
+	Password           string `json:"password" required:"false" maxLength:"1007"`
 	// Absent means the forge did not read the source; "" means it read no
 	// comment. A forge predating 055 sends neither, and reading that as ""
 	// would hide its files from the comment backfill.
-	ArchiveComment *string `json:"archive_comment"`
+	ArchiveComment *string `json:"archive_comment" required:"false"`
 }
 
 func CheckComment(c string) error {
@@ -408,9 +408,9 @@ func (s *Service) discard(ctx context.Context, resourceID int, uuid string) {
 }
 
 type FailRequest struct {
-	SourceArtifactUUID string `json:"source_artifact_uuid" validate:"required,uuid"`
-	Code               string `json:"code" validate:"required,max=64"`
-	Message            string `json:"message" validate:"max=2000"`
+	SourceArtifactUUID string `json:"source_artifact_uuid" minLength:"1" format:"uuid"`
+	Code               string `json:"code" minLength:"1" maxLength:"64"`
+	Message            string `json:"message" required:"false" maxLength:"2000"`
 }
 
 // Fail is terminal for the file: it is offered again only once the author

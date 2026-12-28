@@ -61,8 +61,8 @@ func (s *Service) CommentSources(ctx context.Context, limit int, after string) (
 }
 
 type CommentRequest struct {
-	SourceArtifactUUID string `json:"source_artifact_uuid" validate:"required,uuid"`
-	ArchiveComment     string `json:"archive_comment"`
+	SourceArtifactUUID string `json:"source_artifact_uuid" minLength:"1" format:"uuid"`
+	ArchiveComment     string `json:"archive_comment" required:"false"`
 }
 
 // RecordComment stores what the forge read from a job's source, and shows it on

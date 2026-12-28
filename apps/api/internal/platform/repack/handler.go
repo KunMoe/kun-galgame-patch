@@ -1,60 +1,57 @@
 package repack
 
 import (
+	"context"
 	"errors"
-	"strconv"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
+	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/internal/platform/upload"
 	apperrors "kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-type Handler struct{ svc *Service }
-
-func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
-
-func resourceID(c fiber.Ctx) (int, bool) {
-	id, err := strconv.Atoi(c.Params("id"))
-	return id, err == nil && id > 0
+type Handler struct {
+	svc       *Service
+	botUserID int
 }
 
-func (h *Handler) Attach(c fiber.Ctx, botUserID int) error {
-	id, ok := resourceID(c)
-	if !ok {
-		return response.Error(c, apperrors.ErrBadRequest("invalid resource id"))
-	}
-	var req AttachRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
-	}
-	out, err := h.svc.Attach(c.Context(), id, botUserID, req)
+func NewHandler(svc *Service, botUserID int) *Handler {
+	return &Handler{svc: svc, botUserID: botUserID}
+}
+
+type attachInput struct {
+	httpapi.PathID
+	Body AttachRequest
+}
+
+func (h *Handler) Attach(ctx context.Context, in *attachInput) (*model.PatchResourceRepack, error) {
+	out, err := h.svc.Attach(ctx, in.ID, h.botUserID, in.Body)
 	switch {
 	case err == nil:
-		return response.OK(c, out)
+		return out, nil
 	case errors.Is(err, ErrResourceNotFound):
-		return response.Error(c, apperrors.ErrNotFound(err.Error()))
+		return nil, apperrors.ErrNotFound(err.Error())
 	case errors.Is(err, ErrSourceChanged):
-		return response.Error(c, apperrors.ErrConflict(err.Error()))
+		return nil, apperrors.ErrConflict(err.Error())
 	case errors.Is(err, ErrArtifactUnusable):
-		return response.Error(c, apperrors.ErrValidation(err.Error()))
+		return nil, apperrors.ErrValidation(err.Error())
 	case errors.Is(err, upload.ErrNotUploadOwner):
-		return response.Error(c, apperrors.ErrValidation("artifact_uuid is not an upload the bot started in the last 7 days"))
+		return nil, apperrors.ErrValidation("artifact_uuid is not an upload the bot started in the last 7 days")
 	default:
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
 }
 
-func (h *Handler) Withdraw(c fiber.Ctx) error {
-	id, ok := resourceID(c)
-	if !ok {
-		return response.Error(c, apperrors.ErrBadRequest("invalid resource id"))
-	}
-	deleted, err := h.svc.Withdraw(c.Context(), id)
+type withdrawn struct {
+	ResourceID int  `json:"resource_id"`
+	Deleted    bool `json:"deleted"`
+}
+
+func (h *Handler) Withdraw(ctx context.Context, in *httpapi.PathID) (*withdrawn, error) {
+	deleted, err := h.svc.Withdraw(ctx, in.ID)
 	if err != nil {
-		return response.Error(c, apperrors.ErrInternal(""))
+		return nil, apperrors.ErrInternal("")
 	}
-	return response.OK(c, fiber.Map{"resource_id": id, "deleted": deleted})
+	return &withdrawn{ResourceID: in.ID, Deleted: deleted}, nil
 }

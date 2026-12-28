@@ -3,11 +3,12 @@ package normalize
 import (
 	"context"
 	"errors"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
-	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 	"slices"
 	"strings"
 	"testing"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 
 	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/internal/platform/patch/repository"
