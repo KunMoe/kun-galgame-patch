@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"kun-galgame-patch-api/internal/infrastructure/markdown"
+	"kun-galgame-patch-api/pkg/jsonb"
 	"kun-galgame-patch-api/pkg/userclient"
 )
 
@@ -34,35 +35,7 @@ func renderNote(src string) string {
 	return markdown.MustRender(src)
 }
 
-type JSONArray []string
-
-func (j *JSONArray) Scan(value any) error {
-	if value == nil {
-		*j = JSONArray{}
-		return nil
-	}
-	var bytes []byte
-	switch v := value.(type) {
-	case []byte:
-		bytes = v
-	case string:
-		bytes = []byte(v)
-	default:
-		return fmt.Errorf("failed to unmarshal JSONArray: %v", value)
-	}
-	if len(bytes) == 0 || string(bytes) == "null" {
-		*j = JSONArray{}
-		return nil
-	}
-	return json.Unmarshal(bytes, j)
-}
-
-func (j JSONArray) Value() (driver.Value, error) {
-	if j == nil {
-		return "[]", nil
-	}
-	return json.Marshal(j)
-}
+type JSONArray = jsonb.Strings
 
 // LocalOnlyIDBase starts the id band for a page catalog cannot name. Every
 // other page id IS a catalog work id (migration 037). A page is parked here
@@ -74,20 +47,20 @@ const LocalOnlyIDBase = 1_500_000_000
 func IsLocalOnly(patchID int) bool { return patchID >= LocalOnlyIDBase }
 
 type Patch struct {
-	ID                 int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	VndbID             string    `gorm:"uniqueIndex;type:varchar(107);not null" json:"vndb_id"`
-	BangumiID          *int      `gorm:"column:bangumi_id;uniqueIndex" json:"bangumi_id"`
-	Status             int       `gorm:"default:0" json:"status"`
-	Download           int       `gorm:"default:0" json:"download"`
-	View               int       `gorm:"default:0" json:"view"`
-	ResourceUpdateTime time.Time `gorm:"autoCreateTime" json:"resource_update_time"`
-	Type               JSONArray `gorm:"type:jsonb;default:'[]'" json:"type"`
-	Language           JSONArray `gorm:"type:jsonb;default:'[]'" json:"language"`
-	Platform           JSONArray `gorm:"type:jsonb;default:'[]'" json:"platform"`
-	FavoriteCount      int       `gorm:"default:0" json:"favorite_count"`
-	ContributeCount    int       `gorm:"default:0" json:"contribute_count"`
-	CommentCount       int       `gorm:"default:0" json:"comment_count"`
-	ResourceCount      int       `gorm:"default:0" json:"resource_count"`
+	ID                 int       `json:"id"`
+	VndbID             string    `json:"vndb_id"`
+	BangumiID          *int      `json:"bangumi_id"`
+	Status             int       `json:"status"`
+	Download           int       `json:"download"`
+	View               int       `json:"view"`
+	ResourceUpdateTime time.Time `json:"resource_update_time"`
+	Type               JSONArray `json:"type"`
+	Language           JSONArray `json:"language"`
+	Platform           JSONArray `json:"platform"`
+	FavoriteCount      int       `json:"favorite_count"`
+	ContributeCount    int       `json:"contribute_count"`
+	CommentCount       int       `json:"comment_count"`
+	ResourceCount      int       `json:"resource_count"`
 
 	// Catalog's display verdict for this work, mirrored by the changes cron
 	// (migration 032). NULL means not yet mirrored, and NULL PASSES the gate.
@@ -96,29 +69,27 @@ type Patch struct {
 	// built without loading this column blank a mirrored verdict back to NULL.
 	// The flag also binds db.Model(&Patch{}).UpdateColumn, which drops the
 	// assignment and runs nothing, so the cron writes it with raw SQL.
-	ContentLimit *string `gorm:"column:content_limit;->" json:"-"`
+	ContentLimit *string `json:"-"`
 
 	// Stamped by the same cron while catalog has the work deleted (051), and
 	// read-only for the same reason.
-	CatalogDeletedAt     *time.Time `gorm:"column:catalog_deleted_at;->" json:"-"`
-	CatalogDeletedReason *string    `gorm:"column:catalog_deleted_reason;->" json:"-"`
+	CatalogDeletedAt     *time.Time `json:"-"`
+	CatalogDeletedReason *string    `json:"-"`
 
-	IsStub bool `gorm:"default:false" json:"-"`
+	IsStub bool `json:"-"`
 
-	Published bool `gorm:"default:false" json:"-"`
+	Published bool `json:"-"`
 
-	CreatorID *int `gorm:"column:creator_id" json:"-"`
+	CreatorID *int `json:"-"`
 
-	ReleaseDate *time.Time `gorm:"type:date;index" json:"release_date"`
+	ReleaseDate *time.Time `json:"release_date"`
 
-	UserID  int       `gorm:"not null;constraint:OnDelete:RESTRICT" json:"user_id"`
-	Created time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated time.Time `gorm:"autoUpdateTime" json:"updated"`
+	UserID  int       `json:"user_id"`
+	Created time.Time `json:"created"`
+	Updated time.Time `json:"updated"`
 
-	User *PatchUser `gorm:"-" json:"user,omitempty"`
+	User *PatchUser `json:"user,omitempty"`
 }
-
-func (Patch) TableName() string { return "patch" }
 
 type PatchUser struct {
 	ID              int                   `json:"id"`
@@ -162,144 +133,126 @@ func StripResourceSecrets(rs []PatchResource) {
 }
 
 type PatchResource struct {
-	ID                    int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	Storage               string    `gorm:"not null" json:"storage"`
-	Name                  string    `gorm:"type:varchar(300);default:''" json:"name"`
-	ModelName             string    `gorm:"type:varchar(1007);default:''" json:"model_name"`
-	LocalizationGroupName string    `gorm:"type:varchar(1007);default:''" json:"localization_group_name"`
-	Size                  string    `gorm:"type:varchar(107);default:''" json:"size"`
-	Code                  string    `gorm:"type:varchar(1007);default:''" json:"code"`
-	Password              string    `gorm:"type:varchar(1007);default:''" json:"password"`
-	Note                  string    `gorm:"type:varchar(10007);default:''" json:"note"`
-	ArchiveComment        string    `gorm:"default:''" json:"archive_comment"`
-	Blake3                string    `gorm:"default:''" json:"blake3"`
-	S3Key                 string    `gorm:"type:varchar(2048);default:''" json:"s3_key"`
-	ArtifactUUID          string    `gorm:"column:artifact_uuid;type:varchar(36);default:''" json:"-"` // every resource list once served it, and the uuid alone could delete the file via /upload/abort
-	Content               string    `gorm:"default:''" json:"content"`
-	Type                  JSONArray `gorm:"type:jsonb;default:'[]'" json:"type"`
-	Language              JSONArray `gorm:"type:jsonb;default:'[]'" json:"language"`
-	Platform              JSONArray `gorm:"type:jsonb;default:'[]'" json:"platform"`
-	Download              int       `gorm:"default:0" json:"download"`
-	Status                int       `gorm:"default:0" json:"status"`
-	DisplayOrder          *int      `gorm:"column:display_order;->" json:"display_order"`
-	UpdateTime            time.Time `gorm:"autoCreateTime" json:"update_time"`
-	LikeCount             int       `gorm:"default:0" json:"like_count"`
-	UserID                int       `gorm:"not null" json:"user_id"`
-	GalgameID             int       `gorm:"not null" json:"galgame_id"`
-	Created               time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated               time.Time `gorm:"autoUpdateTime" json:"updated"`
+	ID                    int       `json:"id"`
+	Storage               string    `json:"storage"`
+	Name                  string    `json:"name"`
+	ModelName             string    `json:"model_name"`
+	LocalizationGroupName string    `json:"localization_group_name"`
+	Size                  string    `json:"size"`
+	Code                  string    `json:"code"`
+	Password              string    `json:"password"`
+	Note                  string    `json:"note"`
+	ArchiveComment        string    `json:"archive_comment"`
+	Blake3                string    `json:"blake3"`
+	S3Key                 string    `json:"s3_key"`
+	ArtifactUUID          string    `json:"-"` // every resource list once served it, and the uuid alone could delete the file via /upload/abort
+	Content               string    `json:"content"`
+	Type                  JSONArray `json:"type"`
+	Language              JSONArray `json:"language"`
+	Platform              JSONArray `json:"platform"`
+	Download              int       `json:"download"`
+	Status                int       `json:"status"`
+	DisplayOrder          *int      `json:"display_order"`
+	UpdateTime            time.Time `json:"update_time"`
+	LikeCount             int       `json:"like_count"`
+	UserID                int       `json:"user_id"`
+	GalgameID             int       `json:"galgame_id"`
+	Created               time.Time `json:"created"`
+	Updated               time.Time `json:"updated"`
 
-	User *PatchUser `gorm:"-" json:"user,omitempty"`
+	User *PatchUser `json:"user,omitempty"`
 
-	NoteHTML string `gorm:"-" json:"note_html"`
+	NoteHTML string `json:"note_html"`
 
-	DownloadURL string `gorm:"-" json:"download_url,omitempty"`
+	DownloadURL string `json:"download_url,omitempty"`
 
-	Patch *PatchSummary `gorm:"-" json:"patch,omitempty"`
+	Patch *PatchSummary `json:"patch,omitempty"`
 
-	IsLiked bool `gorm:"-" json:"is_liked"`
+	IsLiked bool `json:"is_liked"`
 
-	IsFavorite bool `gorm:"-" json:"is_favorite"`
+	IsFavorite bool `json:"is_favorite"`
 
-	AwaitingPassword bool `gorm:"-" json:"awaiting_password"`
+	AwaitingPassword bool `json:"awaiting_password"`
 }
-
-func (PatchResource) TableName() string { return "patch_resource" }
 
 type PatchComment struct {
-	ID         int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	Content    string    `gorm:"type:varchar(10007);default:''" json:"content"`
-	Edit       string    `gorm:"default:''" json:"edit"`
-	LikeCount  int       `gorm:"default:0" json:"like_count"`
-	Status     int       `gorm:"default:0" json:"status"`
+	ID         int       `json:"id"`
+	Content    string    `json:"content"`
+	Edit       string    `json:"edit"`
+	LikeCount  int       `json:"like_count"`
+	Status     int       `json:"status"`
 	ParentID   *int      `json:"parent_id"`
 	ResourceID *int      `json:"resource_id,omitempty"`
-	UserID     int       `gorm:"not null" json:"user_id"`
-	GalgameID  int       `gorm:"not null" json:"galgame_id"`
-	Created    time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated    time.Time `gorm:"autoUpdateTime" json:"updated"`
+	UserID     int       `json:"user_id"`
+	GalgameID  int       `json:"galgame_id"`
+	Created    time.Time `json:"created"`
+	Updated    time.Time `json:"updated"`
 
-	User    *PatchUser     `gorm:"-" json:"user,omitempty"`
-	Replies []PatchComment `gorm:"foreignKey:ParentID" json:"reply"`
+	User    *PatchUser     `json:"user,omitempty"`
+	Replies []PatchComment `json:"reply"`
 
-	IsLiked bool `gorm:"-" json:"is_liked"`
+	IsLiked bool `json:"is_liked"`
 
-	ContentHTML string `gorm:"-" json:"content_html"`
+	ContentHTML string `json:"content_html"`
 
-	Patch *PatchSummary `gorm:"-" json:"patch,omitempty"`
+	Patch *PatchSummary `json:"patch,omitempty"`
 }
-
-func (PatchComment) TableName() string { return "patch_comment" }
 
 type PatchLink struct {
-	ID        int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	GalgameID int       `gorm:"uniqueIndex:idx_patch_link;index;not null" json:"galgame_id"`
-	Name      string    `gorm:"uniqueIndex:idx_patch_link;type:varchar(233)" json:"name"`
-	URL       string    `gorm:"type:varchar(1007)" json:"url"`
-	Created   time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated   time.Time `gorm:"autoUpdateTime" json:"updated"`
+	ID        int       `json:"id"`
+	GalgameID int       `json:"galgame_id"`
+	Name      string    `json:"name"`
+	URL       string    `json:"url"`
+	Created   time.Time `json:"created"`
+	Updated   time.Time `json:"updated"`
 }
-
-func (PatchLink) TableName() string { return "patch_link" }
 
 type UserPatchContributeRelation struct {
-	ID        int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	UserID    int       `gorm:"uniqueIndex:idx_user_patch_contrib;not null" json:"user_id"`
-	GalgameID int       `gorm:"uniqueIndex:idx_user_patch_contrib;not null" json:"galgame_id"`
-	Created   time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated   time.Time `gorm:"autoUpdateTime" json:"updated"`
+	ID        int       `json:"id"`
+	UserID    int       `json:"user_id"`
+	GalgameID int       `json:"galgame_id"`
+	Created   time.Time `json:"created"`
+	Updated   time.Time `json:"updated"`
 }
-
-func (UserPatchContributeRelation) TableName() string { return "user_patch_contribute_relation" }
 
 type UserPatchCommentLikeRelation struct {
-	ID        int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	UserID    int       `gorm:"uniqueIndex:idx_user_comment_like;not null" json:"user_id"`
-	CommentID int       `gorm:"uniqueIndex:idx_user_comment_like;not null" json:"comment_id"`
-	Created   time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated   time.Time `gorm:"autoUpdateTime" json:"updated"`
+	ID        int       `json:"id"`
+	UserID    int       `json:"user_id"`
+	CommentID int       `json:"comment_id"`
+	Created   time.Time `json:"created"`
+	Updated   time.Time `json:"updated"`
 }
-
-func (UserPatchCommentLikeRelation) TableName() string { return "user_patch_comment_like_relation" }
 
 type UserPatchResourceLikeRelation struct {
-	ID         int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	UserID     int       `gorm:"uniqueIndex:idx_user_resource_like;not null" json:"user_id"`
-	ResourceID int       `gorm:"uniqueIndex:idx_user_resource_like;not null" json:"resource_id"`
-	Created    time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated    time.Time `gorm:"autoUpdateTime" json:"updated"`
+	ID         int       `json:"id"`
+	UserID     int       `json:"user_id"`
+	ResourceID int       `json:"resource_id"`
+	Created    time.Time `json:"created"`
+	Updated    time.Time `json:"updated"`
 }
-
-func (UserPatchResourceLikeRelation) TableName() string { return "user_patch_resource_like_relation" }
 
 type UserPatchResourceFavoriteRelation struct {
-	ID         int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	UserID     int       `gorm:"uniqueIndex:idx_user_resource_favorite;not null" json:"user_id"`
-	ResourceID int       `gorm:"uniqueIndex:idx_user_resource_favorite;not null" json:"resource_id"`
-	Created    time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated    time.Time `gorm:"autoUpdateTime" json:"updated"`
-}
-
-func (UserPatchResourceFavoriteRelation) TableName() string {
-	return "user_patch_resource_favorite_relation"
+	ID         int       `json:"id"`
+	UserID     int       `json:"user_id"`
+	ResourceID int       `json:"resource_id"`
+	Created    time.Time `json:"created"`
+	Updated    time.Time `json:"updated"`
 }
 
 type PatchResourceFileHistory struct {
-	ID              int64     `gorm:"primaryKey;autoIncrement" json:"id"`
-	ResourceID      int       `gorm:"not null;index:idx_prfh_resource,priority:1" json:"resource_id"`
-	OldStorage      string    `gorm:"type:varchar(16);not null" json:"old_storage"`
-	OldS3Key        string    `gorm:"type:varchar(2048);not null;default:''" json:"old_s3_key"`
-	OldArtifactUUID string    `gorm:"column:old_artifact_uuid;type:varchar(36);not null;default:''" json:"old_artifact_uuid"`
-	OldBlake3       string    `gorm:"type:varchar(128);not null;default:''" json:"old_blake3"`
-	OldSize         string    `gorm:"type:varchar(107);not null;default:''" json:"old_size"`
-	OldContent      string    `gorm:"type:text;not null;default:''" json:"old_content"`
-	Reason          string    `gorm:"type:varchar(500);not null;default:''" json:"reason"`
-	ActorID         int       `gorm:"not null" json:"actor_id"`
-	ActorRole       int       `gorm:"not null;default:0" json:"actor_role"`
-	CreatedAt       time.Time `gorm:"autoCreateTime;index:idx_prfh_resource,priority:2,sort:desc" json:"created_at"`
+	ID              int64     `json:"id"`
+	ResourceID      int       `json:"resource_id"`
+	OldStorage      string    `json:"old_storage"`
+	OldS3Key        string    `json:"old_s3_key"`
+	OldArtifactUUID string    `json:"old_artifact_uuid"`
+	OldBlake3       string    `json:"old_blake3"`
+	OldSize         string    `json:"old_size"`
+	OldContent      string    `json:"old_content"`
+	Reason          string    `json:"reason"`
+	ActorID         int       `json:"actor_id"`
+	ActorRole       int       `json:"actor_role"`
+	CreatedAt       time.Time `json:"created_at"`
 }
-
-func (PatchResourceFileHistory) TableName() string { return "patch_resource_file_history" }
 
 type ResourceFieldChange struct {
 	Field  string `json:"field"`
@@ -339,14 +292,12 @@ func (c ResourceChangeList) Value() (driver.Value, error) {
 }
 
 type PatchResourceRevision struct {
-	ID         int64              `gorm:"primaryKey;autoIncrement" json:"id"`
-	ResourceID int                `gorm:"not null;index:idx_prr_resource,priority:1" json:"resource_id"`
-	Action     string             `gorm:"type:varchar(16);not null;default:'updated'" json:"action"`
-	Changes    ResourceChangeList `gorm:"type:jsonb;default:'[]'" json:"changes"`
-	Reason     string             `gorm:"type:varchar(500);not null;default:''" json:"reason"`
-	ActorID    int                `gorm:"not null;default:0" json:"actor_id"`
-	ActorRole  int                `gorm:"not null;default:0" json:"actor_role"`
-	CreatedAt  time.Time          `gorm:"autoCreateTime;index:idx_prr_resource,priority:2,sort:desc" json:"created_at"`
+	ID         int64              `json:"id"`
+	ResourceID int                `json:"resource_id"`
+	Action     string             `json:"action"`
+	Changes    ResourceChangeList `json:"changes"`
+	Reason     string             `json:"reason"`
+	ActorID    int                `json:"actor_id"`
+	ActorRole  int                `json:"actor_role"`
+	CreatedAt  time.Time          `json:"created_at"`
 }
-
-func (PatchResourceRevision) TableName() string { return "patch_resource_revision" }
