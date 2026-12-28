@@ -77,7 +77,9 @@ func (f *fakeLibraryWorks) GalgameCardBatch(_ context.Context, ids []int, conten
 
 type fakePatchRows map[int]patchModel.Patch
 
-func (f fakePatchRows) PatchRows([]int) (map[int]patchModel.Patch, error) { return f, nil }
+func (f fakePatchRows) PatchMap(context.Context, []int) (map[int]patchModel.Patch, error) {
+	return f, nil
+}
 
 func privateRefusal(t *testing.T) error {
 	t.Helper()
