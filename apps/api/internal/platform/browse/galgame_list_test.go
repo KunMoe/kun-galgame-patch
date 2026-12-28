@@ -1,4 +1,4 @@
-package common
+package browse
 
 import (
 	"encoding/json"
@@ -8,23 +8,23 @@ import (
 	"sync"
 	"testing"
 
-	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/testutil"
 
-	"github.com/gofiber/fiber/v3"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 )
 
 func TestCatalogLibraryRequest_OnlyTheLibraryFlagLeavesTheLocalList(t *testing.T) {
-	if catalogLibraryRequest(galgameListRequest{
+	if catalogLibraryRequest(GalgameListRequest{
 		SelectedType: "all", SortField: "resource_update_time", Page: 1, Limit: 24,
 	}) {
 		t.Fatal("bare /galgame is the patch resource list")
 	}
-	if !catalogLibraryRequest(galgameListRequest{
+	if !catalogLibraryRequest(GalgameListRequest{
 		SelectedType: "all", SortField: "popularity", Page: 1, Limit: 24, Library: true,
 	}) {
 		t.Fatal("library=true is the catalog information library")
 	}
-	if catalogLibraryRequest(galgameListRequest{
+	if catalogLibraryRequest(GalgameListRequest{
 		SelectedType: "all", SortField: "created", Library: true, Indexed: true,
 	}) {
 		t.Fatal("indexed=1 is the sitemap, not the library")
@@ -48,15 +48,12 @@ func TestCatalogLibrary_DoesNotSendClaimState(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	h := NewHandler(nil, nil, galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil, nil)
-	app := fiber.New()
-	app.Get("/galgame", h.GetGalgameList)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 
 	req := httptest.NewRequest(http.MethodGet,
 		"/galgame?selected_type=all&sort_field=popularity&sort_order=desc&page=1&limit=24&library=true", nil)
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatalf("app.Test: %v", err)
-	}
+	resp := app.Test(req)
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {

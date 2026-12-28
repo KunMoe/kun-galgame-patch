@@ -1,10 +1,12 @@
-package common
+package browse
 
 import (
 	"context"
 	"log/slog"
 	"slices"
 	"strings"
+
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
@@ -14,16 +16,30 @@ import (
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
+
+type GalgameListRequest struct {
+	SelectedType   string `query:"selected_type" required:"true" minLength:"1" maxLength:"107"`
+	SortField      string `query:"sort_field" required:"true" enum:"resource_update_time,created,view,download,release_date,popularity,updated"`
+	SortOrder      string `query:"sort_order" required:"true" enum:"asc,desc"`
+	Page           int    `query:"page" required:"true" minimum:"1"`
+	Limit          int    `query:"limit" required:"true" minimum:"1" maximum:"24"`
+	ReleasedFrom   string `query:"released_from"`
+	ReleasedTo     string `query:"released_to"`
+	ReleasedMonths string `query:"released_months"`
+	Indexed        bool   `query:"indexed"`
+	Library        bool   `query:"library"`
+	Language       string `query:"language" maxLength:"107"`
+	Platform       string `query:"platform" maxLength:"107"`
+	CompanyID      int    `query:"company_id" minimum:"1"`
+	TagIDs         string `query:"tag_ids" maxLength:"107"`
+}
 
 // /galgame is the patch resource list and /galgame?library=true is the catalog
 // information library — the same split kungal draws between /galgame and
 // /gallib. indexed=true is the sitemap's own lane and stays local whatever else
 // the query says.
-func catalogLibraryRequest(req galgameListRequest) bool {
+func catalogLibraryRequest(req GalgameListRequest) bool {
 	return req.Library && !req.Indexed
 }
 
@@ -63,76 +79,81 @@ func allowedValues(raw string, allowed []string) []string {
 	return out
 }
 
-func (h *CommonHandler) GetGalgameList(c fiber.Ctx) error {
-	var req galgameListRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	cl := utils.ContentLimitForListBrowse(c)
+type galgameList struct {
+	Galgames []enricher.GalgameCard `json:"galgames"`
+	Total    int64                  `json:"total"`
+}
 
-	lower, err := utils.ParseReleaseLowerBound(req.ReleasedFrom)
+type getGalgameListInput struct {
+	GalgameListRequest
+	filter.Audience
+	filter.Empties
+	filter.Tags
+}
+
+func (h *Handler) GetGalgameList(ctx context.Context, in *getGalgameListInput) (*galgameList, error) {
+	cl := in.Limited()
+
+	lower, err := filter.ParseReleaseLowerBound(in.ReleasedFrom)
 	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+		return nil, errors.ErrBadRequest(err.Error())
 	}
-	upper, err := utils.ParseReleaseUpperBound(req.ReleasedTo)
+	upper, err := filter.ParseReleaseUpperBound(in.ReleasedTo)
 	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+		return nil, errors.ErrBadRequest(err.Error())
 	}
-	months, err := utils.ParseMonthSet(req.ReleasedMonths)
+	months, err := filter.ParseMonthSet(in.ReleasedMonths)
 	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+		return nil, errors.ErrBadRequest(err.Error())
 	}
-	exclude, appErr := utils.TagExclusionFromQuery(c)
+	exclude, appErr := in.Exclusion()
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
 
-	if catalogLibraryRequest(req) {
-		return h.catalogLibrary(c, req, cl, exclude)
+	if catalogLibraryRequest(in.GalgameListRequest) {
+		return h.catalogLibrary(ctx, in.GalgameListRequest, cl, exclude)
 	}
-	excluded, err := h.excludedWorkIDs(c.Context(), exclude)
+	excluded, err := h.excludedWorkIDs(ctx, exclude)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	switch req.SortField {
+	switch in.SortField {
 	case "popularity", "updated":
-		req.SortField = "resource_update_time"
+		in.SortField = "resource_update_time"
 	}
 
 	var w database.Where
-	if req.Indexed {
+	if in.Indexed {
 		w.And(`patch.published`)
 	}
-	if req.SelectedType != "all" {
-		patchRepo.WhereAnyOf(&w, "patch.type", []string{req.SelectedType})
+	if in.SelectedType != "all" {
+		patchRepo.WhereAnyOf(&w, "patch.type", []string{in.SelectedType})
 	}
-	patchRepo.WhereAnyOf(&w, "patch.language", allowedValues(req.Language, patchLanguages))
-	patchRepo.WhereAnyOf(&w, "patch.platform", allowedValues(req.Platform, patchPlatforms))
+	patchRepo.WhereAnyOf(&w, "patch.language", allowedValues(in.Language, patchLanguages))
+	patchRepo.WhereAnyOf(&w, "patch.platform", allowedValues(in.Platform, patchPlatforms))
 	patchRepo.WhereReleased(&w, lower, upper, months)
-	if !req.Indexed && !utils.IncludeEmptyGalgames(c) {
+	if !in.Indexed && !in.IncludeEmpty {
 		w.And(`patch.resource_count > 0`)
 	}
 	patchRepo.WhereListable(&w, cl)
 	patchRepo.WhereNotIn(&w, "patch.id", excluded)
 
 	// Both halves come from the request's closed vocabularies.
-	order := patchRepo.Order("patch." + req.SortField + " " + req.SortOrder + ", patch.id DESC")
-	patches, total, err := h.patches.PagePatches(c.Context(), w, order, (req.Page-1)*req.Limit, req.Limit)
+	order := patchRepo.Order("patch." + in.SortField + " " + in.SortOrder + ", patch.id DESC")
+	patches, total, err := h.patches.PagePatches(ctx, w, order, (in.Page-1)*in.Limit, in.Limit)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
 
-	cards := enricher.EnrichPatchCards(c.Context(), h.galgame, h.users, patches, cl)
+	cards := enricher.EnrichPatchCards(ctx, h.galgame, h.users, patches, cl)
 
-	return response.OK(c, map[string]any{
-		"galgames": cards,
-		"total":    total,
-	})
+	return &galgameList{Galgames: cards, Total: total}, nil
 }
 
-func (h *CommonHandler) catalogLibrary(c fiber.Ctx, req galgameListRequest, cl string, exclude catalogv2.TagExclusion) error {
+func (h *Handler) catalogLibrary(ctx context.Context, req GalgameListRequest, cl string, exclude catalogv2.TagExclusion) (*galgameList, error) {
 	if h.galgame == nil {
-		return response.Error(c, errors.ErrInternal("Galgame 目录未启用"))
+		return nil, errors.ErrInternal("Galgame 目录未启用")
 	}
 	params := galgameClient.SearchGalgameParams{
 		ContentLimit: cl,
@@ -142,12 +163,12 @@ func (h *CommonHandler) catalogLibrary(c fiber.Ctx, req galgameListRequest, cl s
 		Exclude:      exclude,
 	}
 	if req.ReleasedFrom != "" {
-		if y, err := utils.ParseReleaseLowerBound(req.ReleasedFrom); err == nil && y != nil {
+		if y, err := filter.ParseReleaseLowerBound(req.ReleasedFrom); err == nil && y != nil {
 			params.ReleasedFrom = y.Year()
 		}
 	}
 	if req.ReleasedTo != "" {
-		if y, err := utils.ParseReleaseUpperBound(req.ReleasedTo); err == nil && y != nil {
+		if y, err := filter.ParseReleaseUpperBound(req.ReleasedTo); err == nil && y != nil {
 			params.ReleasedTo = y.Year()
 		}
 	}
@@ -159,9 +180,9 @@ func (h *CommonHandler) catalogLibrary(c fiber.Ctx, req galgameListRequest, cl s
 	}
 	params.TagIDs = parseSearchIDs(req.TagIDs)
 
-	res, err := h.galgame.SearchGalgame(c.Context(), params)
+	res, err := h.galgame.SearchGalgame(ctx, params)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
 
 	ids := make([]int, 0, len(res.Items))
@@ -170,16 +191,12 @@ func (h *CommonHandler) catalogLibrary(c fiber.Ctx, req galgameListRequest, cl s
 			ids = append(ids, res.Items[i].ID)
 		}
 	}
-	local := h.localPatchMap(c.Context(), ids)
-	cards := overlayCatalogHits(res.Items, local, cl)
-	return response.OK(c, map[string]any{
-		"galgames": cards,
-		"total":    res.Total,
-	})
+	local := h.localPatchMap(ctx, ids)
+	return &galgameList{Galgames: overlayCatalogHits(res.Items, local), Total: res.Total}, nil
 }
 
 // localPatchMap is best effort: without it the cards lose this site's counters.
-func (h *CommonHandler) localPatchMap(ctx context.Context, ids []int) map[int]patchModel.Patch {
+func (h *Handler) localPatchMap(ctx context.Context, ids []int) map[int]patchModel.Patch {
 	rows, err := h.patches.PatchMap(ctx, ids)
 	if err != nil {
 		slog.WarnContext(ctx, "local page rows failed", "error", err)
@@ -187,7 +204,7 @@ func (h *CommonHandler) localPatchMap(ctx context.Context, ids []int) map[int]pa
 	return rows
 }
 
-func overlayCatalogHits(hits []galgameClient.GalgameHit, local map[int]patchModel.Patch, _ string) []enricher.GalgameCard {
+func overlayCatalogHits(hits []galgameClient.GalgameHit, local map[int]patchModel.Patch) []enricher.GalgameCard {
 	cards := make([]enricher.GalgameCard, 0, len(hits))
 	for i := range hits {
 		hit := &hits[i]

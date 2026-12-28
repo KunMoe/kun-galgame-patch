@@ -1,4 +1,4 @@
-package common
+package browse
 
 import (
 	"io"
@@ -8,10 +8,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"kun-galgame-patch-api/internal/testutil"
+
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 func TestCalendarContentLimitsFanOut(t *testing.T) {
@@ -94,14 +94,11 @@ func TestCalendarUpstreamFailureMapping(t *testing.T) {
 			t.Cleanup(upstream.Close)
 
 			h := NewHandler(nil, nil, galgameClient.NewWithKey(upstream.URL, "nm_test_key"), nil, nil, nil, nil)
-			app := fiber.New()
-			app.Get("/galgame/calendar", h.GetGalgameCalendar)
+			app := testutil.NewTestApp(t)
+			h.Register(app.Router)
 
 			req, _ := http.NewRequest(http.MethodGet, "http://localhost/galgame/calendar?month="+tc.month, nil)
-			resp, err := app.Test(req)
-			if err != nil {
-				t.Fatalf("app.Test: %v", err)
-			}
+			resp := app.Test(req)
 			defer resp.Body.Close()
 			body, _ := io.ReadAll(resp.Body)
 

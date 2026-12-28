@@ -1,4 +1,4 @@
-package common
+package browse
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
@@ -17,7 +19,6 @@ import (
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/upstream"
 	"kun-galgame-patch-api/pkg/userclient"
-	"kun-galgame-patch-api/pkg/utils"
 )
 
 // One keyword across the three things moyu holds: the games catalog answers
@@ -96,7 +97,7 @@ func searchKeywords(raw string) []string {
 // once, so the reader sees which categories their keyword actually lives in
 // before choosing one. A lane that fails is dropped rather than failing the
 // request — catalog and OAuth are both remote.
-func (h *CommonHandler) runSearchLanes(
+func (h *Handler) runSearchLanes(
 	ctx context.Context, raw, cl string, lim searchLaneLimits, exclude catalogv2.TagExclusion,
 ) searchLanes {
 	out := searchLanes{
@@ -110,7 +111,7 @@ func (h *CommonHandler) runSearchLanes(
 	run := func(name string, lane func()) {
 		wg.Add(1)
 		go func() {
-			// fiber's recover middleware only wraps the handler goroutine, so a
+			// The recover middleware only wraps the handler goroutine, so a
 			// panic in a lane would take the process down with it instead of
 			// failing this one request.
 			defer func() {
@@ -182,7 +183,7 @@ type galgameSearchFilter struct {
 // searchGalgameLane names every game the catalog holds, NSFW included: what a
 // reader's gate hides is the download, not the title, and /patch/:id runs its
 // own gate when a card is opened. kungal's search page draws the same line.
-func (h *CommonHandler) searchGalgameLane(
+func (h *Handler) searchGalgameLane(
 	ctx context.Context, raw string, page, limit int, f galgameSearchFilter,
 ) ([]enricher.GalgameCard, int64, error) {
 	if h.galgame == nil {
@@ -190,7 +191,7 @@ func (h *CommonHandler) searchGalgameLane(
 	}
 	res, err := h.galgame.SearchGalgame(ctx, galgameClient.SearchGalgameParams{
 		Q:            raw,
-		ContentLimit: utils.ContentLimitAll,
+		ContentLimit: filter.All,
 		Page:         page,
 		Limit:        limit,
 		Sort:         f.Sort,
@@ -210,7 +211,7 @@ func (h *CommonHandler) searchGalgameLane(
 			ids = append(ids, res.Items[i].ID)
 		}
 	}
-	return overlayCatalogHits(res.Items, h.localPatchMap(ctx, ids), ""), res.Total, nil
+	return overlayCatalogHits(res.Items, h.localPatchMap(ctx, ids)), res.Total, nil
 }
 
 func companyIDs(id int) []int {
@@ -229,7 +230,7 @@ func companyIDs(id int) []int {
 // The wide lane already matches model_name, but it also matches the game and
 // the note, so "claude" answers every 汉化 whose note mentions it; the narrow
 // lane is what "按模型搜索资源" meant before the search page was rewritten.
-func (h *CommonHandler) searchResourceLane(
+func (h *Handler) searchResourceLane(
 	ctx context.Context, raw string, page, limit int, cl, scope string, exclude catalogv2.TagExclusion,
 ) ([]patchModel.PatchResource, int64, *errors.AppError) {
 	keywords := searchKeywords(raw)
@@ -291,7 +292,7 @@ func (h *CommonHandler) searchResourceLane(
 	return resources, total, nil
 }
 
-func (h *CommonHandler) searchUserLane(
+func (h *Handler) searchUserLane(
 	ctx context.Context, raw string, page, limit int,
 ) ([]searchUserItem, int64, *errors.AppError) {
 	if h.users == nil {
@@ -337,7 +338,7 @@ func (h *CommonHandler) searchUserLane(
 
 // attachSearchUserCounts fills the same four numbers /ranking/user prints, from
 // the same subqueries, so a user never carries two different tallies.
-func (h *CommonHandler) attachSearchUserCounts(ctx context.Context, items []searchUserItem) {
+func (h *Handler) attachSearchUserCounts(ctx context.Context, items []searchUserItem) {
 	if len(items) == 0 {
 		return
 	}

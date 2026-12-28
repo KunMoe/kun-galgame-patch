@@ -1,4 +1,4 @@
-package common
+package browse
 
 import (
 	"context"
@@ -18,7 +18,7 @@ type searchEntityGroup struct {
 // searchEntityLane runs one catalog request per family. A family that fails is
 // dropped so a single slow or broken one does not blank the tab, but all of
 // them failing is an error rather than an empty result.
-func (h *CommonHandler) searchEntityLane(
+func (h *Handler) searchEntityLane(
 	ctx context.Context, raw, family string, page, limit int, cl string,
 ) ([]searchEntityGroup, *errors.AppError) {
 	if h.galgame == nil {
@@ -41,7 +41,7 @@ func (h *CommonHandler) searchEntityLane(
 	for i, f := range families {
 		wg.Add(1)
 		go func(i int, f string) {
-			// fiber's recover middleware only wraps the handler goroutine, so a
+			// The recover middleware only wraps the handler goroutine, so a
 			// panic in a family would take the process down with it instead of
 			// failing this one request.
 			defer func() {

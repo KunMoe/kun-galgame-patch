@@ -1,11 +1,8 @@
-package common
+package browse
 
 import (
 	"context"
-	"github.com/jackc/pgx/v5"
 	"io"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
-	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,10 +13,14 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
+	"kun-galgame-patch-api/internal/testutil"
+
 	commentService "kun-galgame-patch-api/internal/platform/comment/service"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
-
-	"github.com/gofiber/fiber/v3"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -105,29 +106,20 @@ func (noComments) SiteFeed(context.Context, string, int, string, commentService.
 func (noComments) AuthorBoard(context.Context, int) []int            { return nil }
 func (noComments) AuthorCounts(context.Context, []int) map[int]int64 { return nil }
 
-func exclusionApp(t *testing.T) (*fiber.App, *exclusionCatalog, func() []statement) {
+func exclusionApp(t *testing.T) (*testutil.TestApp, *exclusionCatalog, func() []statement) {
 	t.Helper()
 	cat := &exclusionCatalog{}
 	srv := cat.server(t)
 	db, stmts := recordingDB(t)
 	h := NewHandler(db, patchRepo.New(db), galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil, noComments{})
-	app := fiber.New()
-	app.Get("/home", h.GetHome)
-	app.Get("/galgame", h.GetGalgameList)
-	app.Get("/galgame/calendar", h.GetGalgameCalendar)
-	app.Get("/resource", h.GetGlobalResources)
-	app.Get("/ranking/patch", h.GetPatchRanking)
-	app.Get("/search", h.SiteSearch)
-	app.Get("/search/overview", h.SiteSearchOverview)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 	return app, cat, stmts
 }
 
-func get(t *testing.T, app *fiber.App, target string) (int, string) {
+func get(t *testing.T, app *testutil.TestApp, target string) (int, string) {
 	t.Helper()
-	resp, err := app.Test(httptest.NewRequest(http.MethodGet, target, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp := app.Test(httptest.NewRequest(http.MethodGet, target, nil))
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body)

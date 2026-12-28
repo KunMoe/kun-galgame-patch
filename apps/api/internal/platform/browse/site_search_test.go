@@ -1,9 +1,8 @@
-package common
+package browse
 
 import (
 	"encoding/json"
 	"io"
-	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,34 +12,28 @@ import (
 	"sync"
 	"testing"
 
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
+	"kun-galgame-patch-api/internal/testutil"
+
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
 	"kun-galgame-patch-api/pkg/userclient"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 // Every dependency is nil on purpose: the guards have to answer before a lane
 // touches GORM or the catalog client, so a regression shows up as a panic
 // rather than a 500 nobody reads.
-func newSearchTestApp() *fiber.App {
+func newSearchTestApp(t *testing.T) *testutil.TestApp {
 	h := NewHandler(nil, nil, nil, nil, nil, nil, nil)
-	app := fiber.New()
-	app.Get("/search", h.SiteSearch)
-	app.Get("/search/overview", h.SiteSearchOverview)
-	app.Get("/search/quick", h.SiteSearchQuick)
-	app.Get("/search/entity", h.SiteSearchEntity)
-	app.Get("/search/entity/resolve", h.SiteSearchEntityResolve)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 	return app
 }
 
-func assertSearchBadRequest(t *testing.T, app *fiber.App, url, want string) {
+func assertSearchBadRequest(t *testing.T, app *testutil.TestApp, url, want string) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, "http://localhost"+url, nil)
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatalf("app.Test: %v", err)
-	}
+	resp := app.Test(req)
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 
@@ -56,7 +49,7 @@ func assertSearchBadRequest(t *testing.T, app *fiber.App, url, want string) {
 // reaches the lanes as a keyword list of length zero — and the resource lane
 // would then ILIKE nothing while holding a nil *pgxpool.Pool.
 func TestSiteSearchRejectsWhitespaceOnlyKeywords(t *testing.T) {
-	app := newSearchTestApp()
+	app := newSearchTestApp(t)
 	for _, url := range []string{
 		"/search?keywords=%20%20&type=galgame&page=1&limit=12",
 		"/search?keywords=%20%20&type=resource&page=1&limit=12",
@@ -72,25 +65,25 @@ func TestSiteSearchRejectsWhitespaceOnlyKeywords(t *testing.T) {
 }
 
 func TestSiteSearchRejectsAnUnknownType(t *testing.T) {
-	assertSearchBadRequest(t, newSearchTestApp(),
-		"/search?keywords=kun&type=topic&page=1&limit=12", "Type")
+	assertSearchBadRequest(t, newSearchTestApp(t),
+		"/search?keywords=kun&type=topic&page=1&limit=12", "type: ")
 }
 
 // engine is a catalog family moyu has no page for, so it must not reach the
 // lane — a card that cannot be clicked is worse than one that is missing.
 func TestSiteSearchEntityRejectsAFamilyWithNoPage(t *testing.T) {
-	assertSearchBadRequest(t, newSearchTestApp(),
-		"/search/entity?keywords=kun&family=engine&page=1&limit=8", "Family")
+	assertSearchBadRequest(t, newSearchTestApp(t),
+		"/search/entity?keywords=kun&family=engine&page=1&limit=8", "family: ")
 }
 
 // Both are closed vocabularies catalog would answer 400 for anyway; refusing
 // them here keeps the reason readable and the upstream request unsent.
 func TestSiteSearchRejectsUnknownLaneFilters(t *testing.T) {
-	app := newSearchTestApp()
+	app := newSearchTestApp(t)
 	for _, tc := range []struct{ url, want string }{
-		{"/search?keywords=kun&type=galgame&page=1&limit=12&sort=rating", "Sort"},
-		{"/search?keywords=kun&type=resource&page=1&limit=12&scope=note", "Scope"},
-		{"/search/entity/resolve?family=character&ids=1", "Family"},
+		{"/search?keywords=kun&type=galgame&page=1&limit=12&sort=rating", "sort: "},
+		{"/search?keywords=kun&type=resource&page=1&limit=12&scope=note", "scope: "},
+		{"/search/entity/resolve?family=character&ids=1", "family: "},
 	} {
 		t.Run(tc.url, func(t *testing.T) {
 			assertSearchBadRequest(t, app, tc.url, tc.want)
@@ -102,16 +95,13 @@ func TestSiteSearchRejectsUnknownLaneFilters(t *testing.T) {
 // keyword was a 500 on the 用户 tab.
 func TestSiteSearchUserLaneTakesAKeywordLongerThanOAuthAllows(t *testing.T) {
 	h := NewHandler(nil, nil, nil, nil, userclient.NewMock(t, nil), nil, nil)
-	app := fiber.New()
-	app.Get("/search", h.SiteSearch)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 
 	keyword := url.QueryEscape(strings.Repeat("萌", 60))
 	req, _ := http.NewRequest(http.MethodGet,
 		"http://localhost/search?type=user&page=1&limit=12&keywords="+keyword, nil)
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatalf("app.Test: %v", err)
-	}
+	resp := app.Test(req)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -178,8 +168,8 @@ func paletteSearch(t *testing.T, cat *paletteCatalog) searchLanes {
 	t.Helper()
 	db, _ := recordingDB(t)
 	h := NewHandler(db, patchRepo.New(db), galgameClient.NewWithKey(cat.server(t).URL, "nm_test_key"), nil, nil, nil, noComments{})
-	app := fiber.New()
-	app.Get("/search/quick", h.SiteSearchQuick)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 
 	status, body := get(t, app, "/search/quick?keywords=broccoli")
 	if status != http.StatusOK {
