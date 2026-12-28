@@ -5,9 +5,12 @@ import (
 	"log/slog"
 	"strconv"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/platform/trust/dto"
+	"kun-galgame-patch-api/internal/platform/trust/enforce/sqlcgen"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -34,13 +37,13 @@ type Registry map[string]Adapter
 type WarnFunc func(ctx context.Context, userID int, reasonCode string) error
 
 type Service struct {
-	db       *gorm.DB
+	pool     *pgxpool.Pool
 	registry Registry
 	warn     WarnFunc
 }
 
-func NewService(db *gorm.DB, registry Registry, warn WarnFunc) *Service {
-	return &Service{db: db, registry: registry, warn: warn}
+func NewService(pool *pgxpool.Pool, registry Registry, warn WarnFunc) *Service {
+	return &Service{pool: pool, registry: registry, warn: warn}
 }
 
 // Apply claims the disposition in the transaction that runs it: a redelivery
@@ -50,31 +53,23 @@ func NewService(db *gorm.DB, registry Registry, warn WarnFunc) *Service {
 // that cleared it; a visibility action older than the newest one applied to its
 // subject is acknowledged and not applied.
 func (s *Service) Apply(ctx context.Context, cb dto.TrustCallback) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		claim := tx.Exec(
-			"INSERT INTO trust_disposition_applied (disposition_id, action) VALUES (?, ?) ON CONFLICT DO NOTHING",
-			cb.DispositionID, cb.Action,
-		)
-		if claim.Error != nil {
-			return claim.Error
-		}
-		if claim.RowsAffected == 0 {
-			return nil
+	return database.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		claimed, err := q.ClaimDisposition(ctx, sqlcgen.ClaimDispositionParams{
+			DispositionID: cb.DispositionID, Action: int(cb.Action),
+		})
+		if err != nil || claimed == 0 {
+			return err
 		}
 
 		if setsVisibility(cb.Action) {
-			newest := tx.Exec(`
-				INSERT INTO trust_subject_watermark (subject_kind, subject_id, disposition_id)
-				VALUES (?, ?, ?)
-				ON CONFLICT (subject_kind, subject_id) DO UPDATE
-				SET disposition_id = EXCLUDED.disposition_id, updated_at = now()
-				WHERE trust_subject_watermark.disposition_id < EXCLUDED.disposition_id`,
-				cb.SubjectKind, cb.SubjectID, cb.DispositionID,
-			)
-			if newest.Error != nil {
-				return newest.Error
+			newest, err := q.AdvanceWatermark(ctx, sqlcgen.AdvanceWatermarkParams{
+				SubjectKind: cb.SubjectKind, SubjectID: cb.SubjectID, DispositionID: cb.DispositionID,
+			})
+			if err != nil {
+				return err
 			}
-			if newest.RowsAffected == 0 {
+			if newest == 0 {
 				slog.Info("trust disposition superseded by a newer one for its subject",
 					"disposition_id", cb.DispositionID, "subject_kind", cb.SubjectKind,
 					"subject_id", cb.SubjectID, "action", cb.Action)
