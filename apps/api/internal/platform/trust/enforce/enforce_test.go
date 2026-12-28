@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -29,15 +28,6 @@ func testDB(t *testing.T) (*gorm.DB, int64) {
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		t.Fatal(err)
-	}
-	for _, f := range []string{"024_trust_disposition_applied.up.sql", "042_trust_subject_watermark.up.sql"} {
-		sql, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "migrations", f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Exec(string(sql)).Error; err != nil {
-			t.Fatal(err)
-		}
 	}
 	base := time.Now().UnixNano() / 1000
 	t.Cleanup(func() {
