@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/auth/service"
 	"kun-galgame-patch-api/internal/testutil"
 	"kun-galgame-patch-api/pkg/config"
@@ -53,10 +52,7 @@ func newPrefApp(t *testing.T, fake *oauthPrefFake, clientID string) (*testutil.T
 	h := New(svc, nil, nil, nil)
 
 	ta := testutil.NewTestApp(t)
-	auth := middleware.Auth(ta.RDB, config.OAuthConfig{})
-	ta.App.Put("/auth/me/nsfw", auth, h.UpdateNsfwDisplay)
-	ta.App.Get("/auth/me/preferences", auth, h.GetPreferences)
-	ta.App.Put("/auth/me/preferences", auth, h.UpdatePreferences)
+	h.Register(ta.Router)
 	return ta, ta.CreateTestSession(t, 42)
 }
 

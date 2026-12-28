@@ -48,7 +48,7 @@ func postCallback(t *testing.T, f *oauthCallbackFake) (int, int) {
 	svc := service.New(nil, nil, config.OAuthConfig{ServerURL: f.serve(t), ClientID: "moyu", ClientSecret: "s"})
 	h := New(svc, nil, nil, nil)
 	ta := testutil.NewTestApp(t)
-	ta.App.Post("/auth/oauth/callback", h.OAuthCallback)
+	h.Register(ta.Router)
 
 	resp := ta.Request(t, http.MethodPost, "/auth/oauth/callback", `{"code":"c","code_verifier":"v"}`, "")
 	return resp.StatusCode, testutil.ParseResponse(t, resp).Code
