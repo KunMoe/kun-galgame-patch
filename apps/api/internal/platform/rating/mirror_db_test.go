@@ -2,9 +2,10 @@ package rating
 
 import (
 	"context"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"testing"
 	"time"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 
 	"kun-galgame-patch-api/pkg/catalogv2"
 
