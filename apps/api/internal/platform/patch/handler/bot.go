@@ -90,7 +90,7 @@ func (b *Bot) CreateResource(ctx context.Context, in *createBotResourceInput) (*
 		Platform:     model.JSONArray(in.Body.Platform),
 	}
 	if err := b.service.CreateResource(ctx, resource, b.userID); err != nil {
-		return nil, errors.ErrValidation(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrValidation)
 	}
 	return &botResource{ID: resource.ID, GalgameID: in.ID}, nil
 }

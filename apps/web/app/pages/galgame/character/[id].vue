@@ -6,6 +6,8 @@ import {
 } from '~/constants/galgameEntity'
 import { imageServiceUrl } from '~/shared/utils/resolveBannerUrl'
 
+definePageMeta({ validate: isRecordRoute })
+
 defineOptions({ name: 'character-detail' })
 
 const route = useRoute()

@@ -162,7 +162,7 @@ func (h *AuthHandler) readContentStance(ctx context.Context) contentStance {
 	}
 	info, err := h.service.GetUserInfo(ctx, token)
 	if err != nil {
-		logDegraded(ctx, "OAuth userinfo lookup failed; leaving the content stance unreported", err,
+		userclient.LogFailure(ctx, "OAuth userinfo lookup failed; leaving the content stance unreported", err,
 			"userID", middleware.GetUserID(ctx))
 		return contentStance{}
 	}
@@ -224,7 +224,7 @@ func (h *AuthHandler) composeMe(ctx context.Context, local *authModel.User, sub 
 	if balance, err := h.points.Balance(ctx, local.ID); err == nil {
 		resp.Moemoepoint = balance
 	} else {
-		logDegraded(ctx, "moemoepoint balance unavailable; /auth/me shows the cached one", err,
+		userclient.LogFailure(ctx, "moemoepoint balance unavailable; /auth/me shows the cached one", err,
 			"userID", local.ID)
 	}
 
@@ -232,7 +232,7 @@ func (h *AuthHandler) composeMe(ctx context.Context, local *authModel.User, sub 
 
 	brief, err := h.users.User(ctx, uint(local.ID))
 	if err != nil {
-		logDegraded(ctx, "OAuth /users/batch lookup failed in composeMe; returning empty display fields",
+		userclient.LogFailure(ctx, "OAuth /users/batch lookup failed in composeMe; returning empty display fields",
 			err, "userID", local.ID)
 		return resp
 	}
@@ -250,12 +250,4 @@ func (h *AuthHandler) composeMe(ctx context.Context, local *authModel.User, sub 
 		}
 	}
 	return resp
-}
-
-func logDegraded(ctx context.Context, msg string, err error, attrs ...any) {
-	level := slog.LevelError
-	if k := upstream.KindOf(err); k == upstream.Unavailable || k == upstream.RateLimited {
-		level = slog.LevelWarn
-	}
-	slog.Log(ctx, level, msg, append(attrs, "error", err)...)
 }

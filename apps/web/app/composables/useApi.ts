@@ -71,8 +71,9 @@ export const useApi = () => {
   //      logged-in does NOT flip lists on by itself — per product rule,
   //      "页面上的各种游戏列表只有用户打开显示全部内容才会显示".
   //   2. Detail-page routes (/galgame/<id> or /resource/<id>) for an ANONYMOUS
-  //      reader who already confirmed this patch → 'all'. That is the ack
-  //      branch from pages/galgame/[id]/index.vue. A signed-in reader has no
+  //      reader who already confirmed this game in PatchNsfwGate → 'all'. What
+  //      they confirm is a game, and a resource id is not one: the resource's
+  //      page asks the API which game it is from. A signed-in reader has no
   //      such bypass any more: their stance is an account setting that follows
   //      them everywhere, so 'hide' means hidden on a detail URL too.
   //   3. Default 'sfw' — SEO safe-by-default for anonymous crawlers, and
@@ -94,20 +95,25 @@ export const useApi = () => {
   const tagBlockStore = useTagBlockStore()
   const route = useRoute()
 
-  const isDetailRoute = /^\/(galgame|resource)\/\d+/.test(route.path)
+  const openedResource = useOpenedResource()
+
+  const hasConfirmed = () => {
+    const [, page] = /^\/(galgame|resource)\/\d+/.exec(route.path) ?? []
+    if (!page || userStore.user.id > 0) return false
+    const id = Number(route.params.id)
+    return page === 'galgame'
+      ? setting.isNsfwAcked(id)
+      : openedResource.value === id
+  }
 
   const contentLimit = (() => {
     const stance = resolveNsfwStance(setting.data, userStore.user)
     if (stance !== 'hide') return stanceToContentLimit(stance)
-    if (isDetailRoute && userStore.user.id <= 0) {
-      const routeId = Number(route.params.id)
-      if (routeId > 0 && setting.isNsfwAcked(routeId)) return 'all'
-    }
-    return 'sfw'
+    return hasConfirmed() ? 'all' : 'sfw'
   })()
 
   const appendContentLimit = (endpoint: string): string => {
-    if (!contentLimit) return endpoint
+    if (/[?&]content_limit=/.test(endpoint)) return endpoint
     const sep = endpoint.includes('?') ? '&' : '?'
     return `${endpoint}${sep}content_limit=${contentLimit}`
   }

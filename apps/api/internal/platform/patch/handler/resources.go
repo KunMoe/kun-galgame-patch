@@ -8,6 +8,7 @@ import (
 
 	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/platform/galgame/enricher"
 	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/internal/platform/patch/dto"
 	"kun-galgame-patch-api/internal/platform/patch/model"
@@ -24,8 +25,8 @@ type getResourcesInput struct {
 }
 
 func (h *PatchHandler) GetResources(ctx context.Context, in *getResourcesInput) ([]model.PatchResource, error) {
-	if !h.gatePatchByContentLimit(ctx, in.ID, in.Limited()) {
-		return nil, errors.ErrNotFound("patch not found")
+	if err := enricher.Gate(ctx, h.galgame, in.ID, in.Limited()); err != nil {
+		return nil, err
 	}
 
 	currentUID := middleware.GetUserID(ctx)
@@ -66,7 +67,7 @@ func (h *PatchHandler) CreateResource(ctx context.Context, in *createResourceInp
 	}
 
 	if err := h.service.CreateResource(ctx, resource, user.ID); err != nil {
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 
 	h.adoptUnlessLive(ctx, in.ID)
@@ -110,7 +111,7 @@ func (h *PatchHandler) UpdateResource(ctx context.Context, in *updateResourceInp
 
 	updated, err := h.service.UpdateResource(ctx, in.ID, user.ID, update, in.Body.Reason, actorRole, middleware.Can(ctx, perm.ResourceEditAny))
 	if err != nil {
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 
 	return updated, nil
@@ -124,7 +125,7 @@ type deleteResourceInput struct {
 func (h *PatchHandler) DeleteResource(ctx context.Context, in *deleteResourceInput) (httpapi.Message, error) {
 	user := middleware.MustGetUser(ctx)
 	if err := h.service.DeleteResource(ctx, in.ID, user.ID, middleware.Can(ctx, perm.ResourceDeleteAny), in.Body.Text()); err != nil {
-		return "", errors.ErrBadRequest(err.Error())
+		return "", httpapi.Refused(err, errors.ErrBadRequest)
 	}
 
 	return "Resource deleted", nil
@@ -163,7 +164,7 @@ func (h *PatchHandler) ToggleResourceDisable(ctx context.Context, in *httpapi.Pa
 	user := middleware.MustGetUser(ctx)
 	status, err := h.service.ToggleResourceDisable(ctx, in.ID, user.ID, middleware.Can(ctx, perm.ResourceDisableAny))
 	if err != nil {
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 
 	return &resourceStatus{Status: status}, nil
@@ -183,12 +184,12 @@ type getResourceDownloadInfoInput struct {
 }
 
 func (h *PatchHandler) GetResourceDownloadInfo(ctx context.Context, in *getResourceDownloadInfoInput) (*downloadInfo, error) {
-	r, gErr := h.service.GetResourceDownloadInfo(ctx, in.ID)
-	if gErr != nil {
-		return nil, errors.ErrNotFound("resource not found")
+	r, err := h.service.GetResourceDownloadInfo(ctx, in.ID)
+	if err != nil {
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
-	if !h.gatePatchByContentLimit(ctx, r.GalgameID, in.Limited()) {
-		return nil, errors.ErrNotFound("resource not found")
+	if err := enricher.Gate(ctx, h.galgame, r.GalgameID, in.Limited()); err != nil {
+		return nil, err
 	}
 	if r.Status == 2 {
 		return nil, errors.ErrNotFound("resource not found")
@@ -204,7 +205,7 @@ func (h *PatchHandler) GetResourceDownloadInfo(ctx context.Context, in *getResou
 
 func (h *PatchHandler) IncrementResourceDownload(ctx context.Context, in *httpapi.PathID) (httpapi.Message, error) {
 	if err := h.service.IncrementResourceDownload(ctx, in.ID); err != nil {
-		return "", errors.ErrBadRequest(err.Error())
+		return "", httpapi.Refused(err, errors.ErrBadRequest)
 	}
 
 	return "OK", nil
@@ -236,8 +237,7 @@ func (h *PatchHandler) ToggleResourceFavorite(ctx context.Context, in *httpapi.P
 	user := middleware.MustGetUser(ctx)
 	favorited, err := h.service.ToggleResourceFavorite(ctx, in.ID, user.ID)
 	if err != nil {
-		slog.Error("ToggleResourceFavorite failed", "resourceID", in.ID, "error", err)
-		return nil, errors.ErrInternal("收藏失败，请稍后重试")
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 
 	return &favoriteState{Favorited: favorited}, nil

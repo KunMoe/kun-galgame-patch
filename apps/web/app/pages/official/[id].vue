@@ -1,4 +1,6 @@
 <script setup lang="ts">
+definePageMeta({ validate: isRecordRoute })
+
 const route = useRoute()
 const api = useApi()
 

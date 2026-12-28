@@ -28,11 +28,11 @@ func New(svc *service.ChatService, users *userclient.Client) *ChatHandler {
 	return &ChatHandler{svc: svc, users: users}
 }
 
-func writeError(err error) *errors.AppError {
+func writeError(err error) error {
 	if stderrors.Is(err, service.ErrPrivateMoved) {
 		return errors.ErrPrivateChatMoved()
 	}
-	return errors.ErrBadRequest(err.Error())
+	return httpapi.Refused(err, errors.ErrBadRequest)
 }
 
 func (h *ChatHandler) attachMessageSenders(ctx context.Context, msgs []chatModel.ChatMessage) {
@@ -246,7 +246,7 @@ func (h *ChatHandler) CreateRoom(ctx context.Context, in *createRoomInput) (*cha
 	user := middleware.MustGetUser(ctx)
 	room, err := h.svc.CreateGroupRoom(ctx, user.ID, in.Body.Name, in.Body.Avatar)
 	if err != nil {
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	return room, nil
 }
@@ -259,7 +259,7 @@ func (h *ChatHandler) GetRoomDetail(ctx context.Context, in *getRoomDetailInput)
 	user := middleware.MustGetUser(ctx)
 	detail, err := h.svc.GetRoomDetail(ctx, user.ID, in.Link)
 	if err != nil {
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	h.attachMemberUsers(ctx, detail.Member)
 	return detail, nil
@@ -273,7 +273,7 @@ func (h *ChatHandler) JoinRoom(ctx context.Context, in *joinRoomInput) (*chatMod
 	user := middleware.MustGetUser(ctx)
 	room, err := h.svc.JoinRoomByLink(ctx, user.ID, in.Body.Link)
 	if err != nil {
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	return room, nil
 }
@@ -313,7 +313,7 @@ func (h *ChatHandler) ListMessages(ctx context.Context, in *listMessagesInput) (
 		msgs, err = h.svc.GetMessages(ctx, user.ID, in.Link, in.After, in.Before, in.Limit)
 	}
 	if err != nil {
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	h.attachMessageSenders(ctx, msgs)
 	h.enrichMessages(ctx, msgs)
@@ -404,7 +404,7 @@ type markSeenInput struct {
 func (h *ChatHandler) MarkSeen(ctx context.Context, in *markSeenInput) (httpapi.Message, error) {
 	user := middleware.MustGetUser(ctx)
 	if err := h.svc.MarkSeen(ctx, user.ID, in.Link, in.Body.MessageIDs); err != nil {
-		return "", errors.ErrBadRequest(err.Error())
+		return "", httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	return "已标记", nil
 }

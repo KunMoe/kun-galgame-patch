@@ -96,7 +96,7 @@ type updateResourceInput struct {
 func (h *AdminHandler) UpdateResource(ctx context.Context, in *updateResourceInput) (httpapi.Message, error) {
 	admin := middleware.MustGetUser(ctx)
 	if err := h.service.UpdateResource(ctx, in.ID, in.Body.Note, admin.ID); err != nil {
-		return "", errors.ErrBadRequest(err.Error())
+		return "", httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	return "Resource updated", nil
 }
@@ -109,7 +109,7 @@ type deleteResourceInput struct {
 func (h *AdminHandler) DeleteResource(ctx context.Context, in *deleteResourceInput) (httpapi.Message, error) {
 	admin := middleware.MustGetUser(ctx)
 	if err := h.service.DeleteResource(ctx, in.ID, admin.ID, in.Body.Text()); err != nil {
-		return "", errors.ErrBadRequest(err.Error())
+		return "", httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	return "Resource deleted", nil
 }

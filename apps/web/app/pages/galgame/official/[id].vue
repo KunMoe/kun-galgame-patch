@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { imageServiceUrl } from '~/shared/utils/resolveBannerUrl'
 
+definePageMeta({ validate: isRecordRoute })
+
 defineOptions({ name: 'label-detail' })
 
 const route = useRoute()

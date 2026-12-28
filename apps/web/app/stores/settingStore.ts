@@ -23,10 +23,9 @@ export interface KunSettingData {
   // continue" confirm — without flipping the global NSFW mode.
   //
   // When the user clicks confirm on a NSFW patch detail, we push that
-  // patch.id into this array (cookie-persisted). useApi reads route.params.id
-  // and if the route's id is in here, it sends content_limit=all for the
-  // current request — exactly that patch (and its sub-endpoints sharing
-  // :id) becomes visible, others stay gated.
+  // patch.id into this array (cookie-persisted). On that game's page, and on the
+  // pages of its resources, useApi then sends content_limit=all; everything
+  // else stays gated.
   //
   // Anonymous-only state: a logged-in reader is gated by their account stance
   // instead. Clearing it on logout would be incorrect (an anonymous browser

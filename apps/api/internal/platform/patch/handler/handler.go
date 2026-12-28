@@ -90,17 +90,6 @@ func catalogReauth(err error) *errors.AppError {
 	return errors.ErrCatalogReauthRequired("")
 }
 
-func (h *PatchHandler) gatePatchByContentLimit(ctx context.Context, patchID int, contentLimit string) bool {
-	if h.galgame == nil {
-		return true
-	}
-	briefs, err := h.galgame.GalgameBatch(ctx, []int{patchID}, contentLimit)
-	if err != nil {
-		return false
-	}
-	return len(briefs) > 0
-}
-
 func (h *PatchHandler) ensureCanPublishGalgame(ctx context.Context) *errors.AppError {
 	if h.service.IsCreatorOnlyEnabled(ctx) && !middleware.Can(ctx, perm.GalgamePublishRestricted) {
 		return errors.New(40300, "本站当前仅允许创作者 / 版主 / 管理员发布 Galgame", http.StatusForbidden)
@@ -127,7 +116,7 @@ func (h *PatchHandler) CreatePatch(ctx context.Context, in *createPatchInput) (*
 		if stderrors.Is(err, service.ErrGalgameMissing) {
 			return nil, errors.ErrGalgameNotFound("")
 		}
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	return &pageID{ID: id}, nil
 }
@@ -162,23 +151,25 @@ type pageAnswer = httpapi.MovedOr[*headerCard]
 
 func (h *PatchHandler) GetPatch(ctx context.Context, in *pageInput) (pageAnswer, error) {
 	patch, err := h.service.GetPatch(ctx, in.ID)
-	if stderrors.Is(err, pgx.ErrNoRows) {
-		if card := enricher.GalgameOnlyCard(ctx, h.galgame, h.users, in.ID, in.Limited()); card != nil {
-			return pageAnswer{Value: h.withPurchaseLinks(card)}, nil
+	var card *enricher.GalgameCard
+	switch {
+	case stderrors.Is(err, pgx.ErrNoRows):
+		card, err = enricher.GalgameOnlyCard(ctx, h.galgame, in.ID, in.Limited())
+	case err != nil:
+		return pageAnswer{}, err
+	default:
+		if reason, at, deleted := stampedDeletion(patch); deleted {
+			return pageAnswer{}, workDeleted(reason, at)
 		}
+		card, err = enricher.EnrichPatch(ctx, h.galgame, h.users, patch, in.Limited())
+	}
+	if galgameClient.IsAbsent(err) {
+		return h.patchGone(ctx, in.ID)
 	}
 	if err != nil {
-		return h.patchGone(ctx, in.ID)
+		return pageAnswer{}, enricher.Refusal(ctx, in.ID, err)
 	}
-	if reason, at, deleted := stampedDeletion(patch); deleted {
-		return pageAnswer{}, workDeleted(reason, at)
-	}
-
-	enriched := enricher.EnrichPatch(ctx, h.galgame, h.users, patch, in.Limited())
-	if enriched == nil {
-		return h.patchGone(ctx, in.ID)
-	}
-	return pageAnswer{Value: h.withPurchaseLinks(enriched)}, nil
+	return pageAnswer{Value: h.withPurchaseLinks(card)}, nil
 }
 
 type getPatchDetailInput struct {
@@ -188,22 +179,20 @@ type getPatchDetailInput struct {
 }
 
 func (h *PatchHandler) GetPatchDetail(ctx context.Context, in *getPatchDetailInput) (*enricher.PatchDetailCard, error) {
-	cl := in.Limited()
-	gallerySexual := in.GallerySexual
 	patch, err := h.service.GetPatch(ctx, in.ID)
+	var detail *enricher.PatchDetailCard
+	switch {
+	case stderrors.Is(err, pgx.ErrNoRows):
+		detail, err = enricher.GalgameOnlyDetail(ctx, h.galgame, in.ID, in.Limited(), in.GallerySexual)
+	case err != nil:
+		return nil, err
+	default:
+		detail, err = enricher.EnrichPatchDetail(ctx, h.galgame, h.users, patch, in.Limited(), in.GallerySexual)
+	}
 	if err != nil {
-		if stderrors.Is(err, pgx.ErrNoRows) {
-			if detail := enricher.GalgameOnlyDetail(ctx, h.galgame, h.users, in.ID, cl, gallerySexual); detail != nil {
-				return detail, nil
-			}
-		}
-		return nil, errors.ErrNotFound("patch not found")
+		return nil, enricher.Refusal(ctx, in.ID, err)
 	}
-	enriched := enricher.EnrichPatchDetail(ctx, h.galgame, h.users, patch, cl, gallerySexual)
-	if enriched == nil {
-		return nil, errors.ErrNotFound("patch not found")
-	}
-	return enriched, nil
+	return detail, nil
 }
 
 type updatePatchInput struct {
@@ -218,10 +207,7 @@ func (h *PatchHandler) UpdatePatch(ctx context.Context, in *updatePatchInput) (h
 
 	user := middleware.MustGetUser(ctx)
 	if err := h.service.UpdatePatch(ctx, in.ID, user.ID, middleware.Can(ctx, perm.PatchEditAny), in.Body.VndbID); err != nil {
-		if _, ok := upstream.As(err); ok {
-			return "", response.Upstream(ctx, err, "")
-		}
-		return "", errors.ErrBadRequest(err.Error())
+		return "", httpapi.Refused(err, errors.ErrBadRequest)
 	}
 	return "Patch updated", nil
 }
@@ -229,7 +215,7 @@ func (h *PatchHandler) UpdatePatch(ctx context.Context, in *updatePatchInput) (h
 func (h *PatchHandler) DeletePatch(ctx context.Context, in *httpapi.PathID) (httpapi.Message, error) {
 	user := middleware.MustGetUser(ctx)
 	if err := h.service.DeletePatch(ctx, in.ID, user.ID, middleware.Can(ctx, perm.PatchDeleteAny)); err != nil {
-		return "", errors.ErrBadRequest(err.Error())
+		return "", httpapi.Refused(err, errors.ErrBadRequest)
 	}
 
 	return "Patch deleted", nil
@@ -274,8 +260,8 @@ type getContributorsInput struct {
 }
 
 func (h *PatchHandler) GetContributors(ctx context.Context, in *getContributorsInput) ([]model.PatchUser, error) {
-	if !h.gatePatchByContentLimit(ctx, in.ID, in.Limited()) {
-		return nil, errors.ErrNotFound("patch not found")
+	if err := enricher.Gate(ctx, h.galgame, in.ID, in.Limited()); err != nil {
+		return nil, err
 	}
 
 	ids, err := h.service.GetContributorIDs(ctx, in.ID)

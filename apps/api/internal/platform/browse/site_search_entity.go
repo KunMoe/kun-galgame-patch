@@ -20,7 +20,7 @@ type searchEntityGroup struct {
 // them failing is an error rather than an empty result.
 func (h *Handler) searchEntityLane(
 	ctx context.Context, raw, family string, page, limit int, cl string,
-) ([]searchEntityGroup, *errors.AppError) {
+) ([]searchEntityGroup, error) {
 	if h.galgame == nil {
 		return nil, errors.ErrInternal("鲲 Galgame 论坛数据未启用")
 	}
@@ -53,7 +53,9 @@ func (h *Handler) searchEntityLane(
 
 			items, total, err := h.galgame.SearchEntities(ctx, f, raw, page, limit, cl)
 			if err != nil {
-				slog.Warn("论坛数据搜索 family 失败", "family", f, "error", err)
+				if ctx.Err() == nil {
+					slog.Warn("论坛数据搜索 family 失败", "family", f, "error", err)
+				}
 				mu.Lock()
 				failed++
 				mu.Unlock()

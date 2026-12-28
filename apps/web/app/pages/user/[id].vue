@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { pickRoleBadge } from '~/constants/user'
 
+definePageMeta({ validate: isRecordRoute })
+
 const route = useRoute()
 const api = useApi()
 const userStore = useUserStore()
@@ -8,13 +10,16 @@ const { requireLogin } = useAuthModal()
 
 const userId = computed(() => Number(route.params.id))
 
+let readCode = 0
 const { data: user, refresh } = await useAsyncData<UserInfo | null>(
   () => `user-${userId.value}`,
   async () => {
     const res = await api.get<UserInfo>(`/user/${userId.value}`)
+    readCode = res.code
     return res.code === 0 ? res.data : null
   }
 )
+usePageStatus(readCode)
 
 if (user.value && user.value.name) {
   useKunSeoMeta({

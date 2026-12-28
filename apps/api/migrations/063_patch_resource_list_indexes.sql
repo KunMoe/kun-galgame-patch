@@ -2,8 +2,8 @@
 --
 -- patch_resource had no index on galgame_id and none on created, so the list's
 -- every page, its count and every game page read the whole table: 18 million
--- sequential scans in production by 2026-12-28, when two minutes of somebody
--- paging through /resource took the site's median answer from 16 ms to 396 ms.
+-- sequential scans in production by 2026-12-28, when the site's own sitemap
+-- builder paging through /resource took the median answer from 16 ms to 396 ms.
 --
 -- Measured on 35,000 rows: page 1 went from 24 ms to 0.15 ms, page 100 from
 -- 39 ms to 7 ms, the count from 14 ms to 4 ms, one game's resources from 16 ms

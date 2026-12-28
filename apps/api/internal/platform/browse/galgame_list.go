@@ -27,20 +27,11 @@ type GalgameListRequest struct {
 	ReleasedFrom   string `query:"released_from"`
 	ReleasedTo     string `query:"released_to"`
 	ReleasedMonths string `query:"released_months"`
-	Indexed        bool   `query:"indexed"`
 	Library        bool   `query:"library"`
 	Language       string `query:"language" maxLength:"107"`
 	Platform       string `query:"platform" maxLength:"107"`
 	CompanyID      int    `query:"company_id" minimum:"1"`
 	TagIDs         string `query:"tag_ids" maxLength:"107"`
-}
-
-// /galgame is the patch resource list and /galgame?library=true is the catalog
-// information library — the same split kungal draws between /galgame and
-// /gallib. indexed=true is the sitemap's own lane and stays local whatever else
-// the query says.
-func catalogLibraryRequest(req GalgameListRequest) bool {
-	return req.Library && !req.Indexed
 }
 
 func catalogLibrarySort(field, order string) string {
@@ -111,7 +102,8 @@ func (h *Handler) GetGalgameList(ctx context.Context, in *getGalgameListInput) (
 		return nil, appErr
 	}
 
-	if catalogLibraryRequest(in.GalgameListRequest) {
+	// The same split kungal draws between /galgame and /gallib.
+	if in.Library {
 		return h.catalogLibrary(ctx, in.GalgameListRequest, cl, exclude)
 	}
 	excluded, err := h.excludedWorkIDs(ctx, exclude)
@@ -124,16 +116,13 @@ func (h *Handler) GetGalgameList(ctx context.Context, in *getGalgameListInput) (
 	}
 
 	var w database.Where
-	if in.Indexed {
-		w.And(`patch.published`)
-	}
 	if in.SelectedType != "all" {
 		patchRepo.WhereAnyOf(&w, "patch.type", []string{in.SelectedType})
 	}
 	patchRepo.WhereAnyOf(&w, "patch.language", allowedValues(in.Language, patchLanguages))
 	patchRepo.WhereAnyOf(&w, "patch.platform", allowedValues(in.Platform, patchPlatforms))
 	patchRepo.WhereReleased(&w, lower, upper, months)
-	if !in.Indexed && !in.IncludeEmpty {
+	if !in.IncludeEmpty {
 		w.And(`patch.resource_count > 0`)
 	}
 	patchRepo.WhereListable(&w, cl)
@@ -198,7 +187,7 @@ func (h *Handler) catalogLibrary(ctx context.Context, req GalgameListRequest, cl
 // localPatchMap is best effort: without it the cards lose this site's counters.
 func (h *Handler) localPatchMap(ctx context.Context, ids []int) map[int]patchModel.Patch {
 	rows, err := h.patches.PatchMap(ctx, ids)
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "local page rows failed", "error", err)
 	}
 	return rows

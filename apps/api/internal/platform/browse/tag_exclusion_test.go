@@ -147,7 +147,7 @@ func TestLocalListsDropTheWorksABlockListCovers(t *testing.T) {
 			map[string]int{"patch_resource.galgame_id": 2}},
 		{"/home", map[string]int{"patch.id": 1, "patch_resource.galgame_id": 1}},
 		{"/search?keywords=kun&type=resource&page=1&limit=12",
-			map[string]int{"patch_resource.galgame_id": 2}},
+			map[string]int{"patch_resource.galgame_id": 1}},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			app, cat, stmts := exclusionApp(t)

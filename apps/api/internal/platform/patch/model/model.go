@@ -232,3 +232,8 @@ type PatchResourceRevision struct {
 	ActorRole  int                `json:"actor_role"`
 	CreatedAt  time.Time          `json:"created_at"`
 }
+
+type SitemapEntry struct {
+	ID      int       `json:"id"`
+	Updated time.Time `json:"updated"`
+}

@@ -7,7 +7,6 @@ import (
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/comment/service"
 	"kun-galgame-patch-api/internal/platform/galgame/filter"
-	"kun-galgame-patch-api/pkg/errors"
 )
 
 type getCommentInput struct {
@@ -20,8 +19,8 @@ func (h *Handler) GetComment(ctx context.Context, in *getCommentInput) (*service
 	if err != nil {
 		return nil, fail(ctx, err, onPost)
 	}
-	if !h.gate(ctx, surface.PatchID, in.Limited()) {
-		return nil, errors.ErrNotFound("comment not found")
+	if err := h.gate(ctx, surface.PatchID, in.Limited()); err != nil {
+		return nil, err
 	}
 	return item, nil
 }
@@ -38,8 +37,8 @@ func (h *Handler) GetCommentReplies(ctx context.Context, in *getCommentRepliesIn
 	if err != nil {
 		return nil, fail(ctx, err, onPost)
 	}
-	if !h.gate(ctx, surface.PatchID, in.Limited()) {
-		return nil, errors.ErrNotFound("comment not found")
+	if err := h.gate(ctx, surface.PatchID, in.Limited()); err != nil {
+		return nil, err
 	}
 	return page, nil
 }

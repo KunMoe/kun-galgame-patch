@@ -19,8 +19,6 @@ import (
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/userclient"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func (h *Handler) attachResourceUsers(ctx context.Context, rs []patchModel.PatchResource) {
@@ -150,21 +148,22 @@ type getResourceDetailInput struct {
 func (h *Handler) GetResourceDetail(ctx context.Context, in *getResourceDetailInput) (*resourceDetail, error) {
 	cl := in.Limited()
 
-	found, dbErr := h.patches.GetResource(ctx, in.ID)
-	if dbErr != nil && !stderrors.Is(dbErr, pgx.ErrNoRows) {
-		return nil, errors.ErrInternal("")
+	found, err := h.patches.GetResource(ctx, in.ID)
+	if err != nil {
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
-	if dbErr != nil || found.Status == 2 {
+	if found.Status == 2 {
 		return nil, errors.ErrNotFound("resource not found")
 	}
 
 	resource := *found
-	var patchCard *enricher.GalgameCard
-	if patch, err := h.patches.GetPatch(ctx, resource.GalgameID); err == nil {
-		patchCard = enricher.EnrichPatch(ctx, h.galgame, h.users, patch, cl)
+	patch, err := h.patches.GetPatch(ctx, resource.GalgameID)
+	if err != nil {
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
-	if patchCard == nil {
-		return nil, errors.ErrNotFound("resource not found")
+	patchCard, err := enricher.EnrichPatch(ctx, h.galgame, h.users, patch, cl)
+	if err != nil {
+		return nil, enricher.Refusal(ctx, resource.GalgameID, err)
 	}
 
 	const recTarget = 5

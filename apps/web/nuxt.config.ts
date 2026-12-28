@@ -84,10 +84,7 @@ export default defineNuxtConfig({
       moyu: {
         // Static, param-free pages auto-discovered from the route table.
         includeAppSources: true,
-        // Dynamic content URLs (patches/resources/docs) from this runtime
-        // endpoint, which enumerates the Go API with the SFW filter (BE default
-        // when no content_limit is sent). Runs at request time (cached) — never
-        // at build, which has no Go-API access.
+        // Read at request time and cached: the build has no API to ask.
         sources: ['/api/__sitemap__/urls'],
         chunks: true
       }

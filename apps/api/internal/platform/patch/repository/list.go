@@ -138,6 +138,27 @@ func (r *PatchRepository) PageResources(ctx context.Context, w database.Where, o
 	return rows, total, err
 }
 
+// ResourceText is what a keyword is looked for in. Migration 064 indexes this
+// very expression, so the two change together or a search reads the whole table.
+const ResourceText = `(patch_resource.name || E'\n' || patch_resource.note || E'\n' || patch_resource.model_name
+	|| E'\n' || patch_resource.localization_group_name)`
+
+// SearchResources is PageResources for a keyword. It finds the matching rows
+// once: counting them and then reading a page of them took two scans.
+func (r *PatchRepository) SearchResources(ctx context.Context, w database.Where, order Order, offset, limit int) ([]model.PatchResource, int64, error) {
+	sql := `WITH hit AS MATERIALIZED (SELECT patch_resource.id, row_number() OVER (ORDER BY ` + string(order) + `) AS place` +
+		fromResources + w.SQL() + `) SELECT (SELECT count(*) FROM hit), ARRAY(SELECT id FROM hit ORDER BY place` + page(&w, offset, limit) + `)`
+	var total int64
+	var ids []int
+	if err := r.pool.QueryRow(ctx, sql, w.Args()...).Scan(&total, &ids); err != nil {
+		return nil, 0, err
+	}
+	var found database.Where
+	found.And(`patch_resource.id = ANY(?::int[])`, ids)
+	rows, err := r.QueryResources(ctx, found, Order(found.Bind(`array_position(?::int[], patch_resource.id)`, ids)), 0, 0)
+	return rows, total, err
+}
+
 func page(w *database.Where, offset, limit int) string {
 	if limit <= 0 {
 		return ""

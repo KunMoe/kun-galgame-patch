@@ -2,6 +2,7 @@ package response
 
 import (
 	"context"
+	stderrors "errors"
 	"log/slog"
 	"net/http"
 
@@ -30,6 +31,9 @@ var unavailableCode = map[string]int{
 // takes a generic one. The upstream's detail is an English diagnostic, so it
 // only reaches the log, together with its request id.
 func Upstream(ctx context.Context, err error, msg string) *errors.AppError {
+	if stderrors.Is(ctx.Err(), context.Canceled) {
+		return errors.ErrReaderLeft()
+	}
 	e, _ := upstream.As(err)
 	switch upstream.KindOf(err) {
 	case upstream.NotFound:

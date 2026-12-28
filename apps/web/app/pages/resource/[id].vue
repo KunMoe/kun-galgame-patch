@@ -11,26 +11,54 @@ import {
 } from '~/constants/galgame'
 import type { CommentTarget } from '~/shared/utils/commentTarget'
 
+definePageMeta({ validate: isRecordRoute })
+
 const route = useRoute()
 const api = useApi()
 const { requireLogin } = useAuthModal()
 
 const resourceId = computed(() => Number(route.params.id))
 
-const {
-  data: detail,
-  pending,
-  refresh
-} = await useAsyncData<PatchResourceDetail | null>(
+// The reader confirms games, and only the API knows which game a resource is
+// from. Looking the resource's own id up among them told every signed-out reader
+// that every NSFW resource 不存在, confirmed or not.
+const userStore = useUserStore()
+const settingStore = useSettingStore()
+const openedResource = useOpenedResource()
+const readResource = async () => {
+  const path = `/resource/${resourceId.value}`
+  const res = await api.get<PatchResourceDetail | HiddenWork>(path)
+  if (res.code !== WORK_HIDDEN_CODE || userStore.user.id > 0) return res
+  if (!settingStore.isNsfwAcked((res.data as HiddenWork).galgame_id)) return res
+  openedResource.value = resourceId.value
+  return api.get<PatchResourceDetail>(`${path}?content_limit=all`)
+}
+
+interface FailedRead {
+  failed: number
+  galgame_id: number
+}
+
+const { data, pending, refresh } = await useAsyncData<
+  PatchResourceDetail | FailedRead
+>(
   () => `resource-${resourceId.value}`,
   async () => {
-    const res = await api.get<PatchResourceDetail>(
-      `/resource/${resourceId.value}`
-    )
-    return res.code === 0 ? res.data : null
+    const res = await readResource()
+    if (res.code === 0) return res.data as PatchResourceDetail
+    const hidden = res.data as HiddenWork | null
+    return { failed: res.code, galgame_id: hidden?.galgame_id ?? 0 }
   },
   { deep: true }
 )
+
+const failure = computed(() =>
+  data.value && 'failed' in data.value ? data.value : null
+)
+const detail = computed(() =>
+  data.value && 'resource' in data.value ? data.value : null
+)
+usePageStatus(failure.value?.failed ?? 0)
 
 const resource = computed(() => detail.value?.resource ?? null)
 
@@ -484,6 +512,18 @@ useResourceSeo(detail, { title: composedTitle, commentCount: commentTotal })
       </div>
     </template>
 
-    <KunNull v-else description="资源不存在" />
+    <PatchNsfwGate
+      v-else-if="failure?.failed === WORK_HIDDEN_CODE"
+      :galgame-id="failure.galgame_id"
+    />
+
+    <KunNull
+      v-else
+      :description="
+        pageStatusFor(failure?.failed ?? -1) === 404
+          ? '资源不存在'
+          : '资源加载失败，请稍后再试'
+      "
+    />
   </div>
 </template>

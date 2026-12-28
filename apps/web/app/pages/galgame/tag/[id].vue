@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { KunUIColor } from '@kungal/ui-core'
 
+definePageMeta({ validate: isRecordRoute })
+
 defineOptions({ name: 'tag-detail' })
 
 const route = useRoute()

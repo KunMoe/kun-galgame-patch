@@ -104,6 +104,9 @@ func sessionFailure(ctx context.Context, err error) *errors.AppError {
 	if _, ok := upstream.As(err); ok {
 		return response.Upstream(ctx, err, "")
 	}
+	if stderrors.Is(ctx.Err(), context.Canceled) {
+		return errors.ErrReaderLeft()
+	}
 	req := reqinfo.From(ctx)
 	slog.Error("session unusable", "method", req.Method, "path", req.Path, "error", err)
 	if stderrors.Is(err, errSessionStore) {

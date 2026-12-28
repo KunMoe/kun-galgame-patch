@@ -40,7 +40,7 @@ func (h *UserHandler) GetUserInfo(ctx context.Context, in *getUserInfoInput) (*d
 	info, err := h.service.GetUserInfo(ctx, in.ID, currentUID,
 		middleware.GetAccessToken(ctx), in.Limited())
 	if err != nil {
-		return nil, errors.ErrNotFound(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrNotFound)
 	}
 
 	return info, nil
@@ -49,7 +49,7 @@ func (h *UserHandler) GetUserInfo(ctx context.Context, in *getUserInfoInput) (*d
 func (h *UserHandler) GetUserFloating(ctx context.Context, in *httpapi.PathID) (*dto.UserInfoResponse, error) {
 	info, err := h.service.GetUserFloating(ctx, in.ID)
 	if err != nil {
-		return nil, errors.ErrNotFound(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrNotFound)
 	}
 
 	return info, nil
@@ -202,7 +202,7 @@ func (h *UserHandler) CheckIn(ctx context.Context, _ *struct{}) (*checkedIn, err
 	user := middleware.MustGetUser(ctx)
 	points, err := h.service.CheckIn(ctx, user.ID)
 	if err != nil {
-		return nil, errors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, errors.ErrBadRequest)
 	}
 
 	return &checkedIn{Moemoepoint: points}, nil

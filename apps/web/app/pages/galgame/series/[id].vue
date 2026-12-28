@@ -1,4 +1,6 @@
 <script setup lang="ts">
+definePageMeta({ validate: isRecordRoute })
+
 defineOptions({ name: 'series-detail' })
 
 const route = useRoute()

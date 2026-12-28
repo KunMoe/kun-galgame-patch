@@ -3,14 +3,20 @@ package httpapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/testutil"
 	apperrors "kun-galgame-patch-api/pkg/errors"
+	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/upstream"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type named struct {
@@ -124,4 +130,54 @@ func TestAnInputHumaWouldNotReadIsRefusedAtStartup(t *testing.T) {
 		}
 	}()
 	httpapi.Get(testutil.NewTestApp(t).Router, "/x", "", func(context.Context, *unreadable) (httpapi.Message, error) { return "", nil })
+}
+
+func TestAReaderWhoLeftIsNotAFault(t *testing.T) {
+	ta := testutil.NewTestApp(t)
+	outcomes := map[string]error{
+		"/upstream": &upstream.Error{Service: "catalog", Kind: upstream.Unavailable, Cause: context.Canceled},
+		"/worded":   apperrors.ErrInternal(""),
+		"/bug":      fmt.Errorf("list works: %w", context.Canceled),
+	}
+	for path, err := range outcomes {
+		httpapi.Get(ta.Router, path, "", func(ctx context.Context, _ *struct{}) (httpapi.Message, error) {
+			if e, ok := errors.AsType[*upstream.Error](err); ok {
+				return "", response.Upstream(ctx, e, "")
+			}
+			return "", err
+		})
+	}
+	for path := range outcomes {
+		gone, leave := context.WithCancel(t.Context())
+		leave()
+		if got := ta.Test(httptest.NewRequestWithContext(gone, http.MethodGet, path, nil)).StatusCode; got != apperrors.StatusReaderLeft {
+			t.Errorf("%s answered a departed reader %d", path, got)
+		}
+		if got := ta.Test(httptest.NewRequest(http.MethodGet, path, nil)).StatusCode; got < http.StatusInternalServerError {
+			t.Errorf("%s answered a waiting reader %d", path, got)
+		}
+	}
+}
+
+func TestRefusedShowsOnlyWhatTheServiceWorded(t *testing.T) {
+	fault := &pgconn.PgError{Code: "22001", Message: "value too long for type character varying(17)"}
+	outage := &upstream.Error{Service: "catalog", Kind: upstream.Unavailable}
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"the service's words":      {errors.New("只能编辑自己的资源"), http.StatusBadRequest},
+		"a row that is not there":  {fmt.Errorf("load: %w", pgx.ErrNoRows), http.StatusNotFound},
+		"an answer already worded": {apperrors.ErrForbidden(), http.StatusForbidden},
+	} {
+		refused, ok := errors.AsType[*apperrors.AppError](httpapi.Refused(tc.err, apperrors.ErrBadRequest))
+		if !ok || refused.HTTPStatus != tc.want {
+			t.Errorf("%s: %v, want a %d", name, refused, tc.want)
+		}
+	}
+	for name, err := range map[string]error{"a database error": fmt.Errorf("加入失败: %w", fault), "an outage": outage, "a departed reader": context.Canceled} {
+		if got := httpapi.Refused(err, apperrors.ErrBadRequest); !errors.Is(got, err) {
+			t.Errorf("%s reached the reader as %v", name, got)
+		}
+	}
 }

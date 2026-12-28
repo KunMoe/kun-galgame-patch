@@ -4,11 +4,11 @@ import (
 	"context"
 	stderrors "errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"sync"
 
 	"kun-galgame-patch-api/internal/platform/galgame/filter"
+	"kun-galgame-patch-api/pkg/response"
 
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
@@ -17,8 +17,6 @@ import (
 	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
-	"kun-galgame-patch-api/pkg/upstream"
-	"kun-galgame-patch-api/pkg/userclient"
 )
 
 // One keyword across the three things moyu holds: the games catalog answers
@@ -108,7 +106,7 @@ func (h *Handler) runSearchLanes(
 	}
 
 	var wg sync.WaitGroup
-	run := func(name string, lane func()) {
+	run := func(name string, lane func() error) {
 		wg.Add(1)
 		go func() {
 			// The recover middleware only wraps the handler goroutine, so a
@@ -120,46 +118,45 @@ func (h *Handler) runSearchLanes(
 				}
 			}()
 			defer wg.Done()
-			lane()
+			if err := lane(); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "站内搜索 lane 失败", "lane", name, "error", err)
+			}
 		}()
 	}
 
-	run("galgame", func() {
+	run("galgame", func() error {
 		cards, total, err := h.searchGalgameLane(ctx, raw, 1, lim.galgame, galgameSearchFilter{Exclude: exclude})
-		if err != nil {
-			slog.Warn("站内搜索 galgame lane 失败", "error", err)
-			return
+		if err == nil {
+			out.Galgames, out.Totals.Galgame = cards, total
 		}
-		out.Galgames, out.Totals.Galgame = cards, total
+		return err
 	})
 	if lim.entity > 0 {
-		run("entity", func() {
-			groups, appErr := h.searchEntityLane(ctx, raw, lim.entityFamily, 1, lim.entity, cl)
-			if appErr != nil {
-				slog.Warn("站内搜索 entity lane 失败", "error", appErr.Message)
-				return
+		run("entity", func() error {
+			groups, err := h.searchEntityLane(ctx, raw, lim.entityFamily, 1, lim.entity, cl)
+			if err != nil {
+				return err
 			}
 			out.Entities = groups
 			for _, group := range groups {
 				out.Totals.Entity += group.Total
 			}
+			return nil
 		})
 	}
-	run("resource", func() {
-		rows, total, appErr := h.searchResourceLane(ctx, raw, 1, lim.resource, cl, "", exclude)
-		if appErr != nil {
-			slog.Warn("站内搜索 resource lane 失败", "error", appErr.Message)
-			return
+	run("resource", func() error {
+		rows, total, err := h.searchResourceLane(ctx, raw, 1, lim.resource, cl, "", exclude)
+		if err == nil {
+			out.Resources, out.Totals.Resource = rows, total
 		}
-		out.Resources, out.Totals.Resource = rows, total
+		return err
 	})
-	run("user", func() {
-		users, total, appErr := h.searchUserLane(ctx, raw, 1, lim.user)
-		if appErr != nil {
-			slog.Warn("站内搜索 user lane 失败", "error", appErr.Message)
-			return
+	run("user", func() error {
+		users, total, err := h.searchUserLane(ctx, raw, 1, lim.user)
+		if err == nil {
+			out.Users, out.Totals.User = users, total
 		}
-		out.Users, out.Totals.User = users, total
+		return err
 	})
 	wg.Wait()
 
@@ -232,7 +229,7 @@ func companyIDs(id int) []int {
 // lane is what "按模型搜索资源" meant before the search page was rewritten.
 func (h *Handler) searchResourceLane(
 	ctx context.Context, raw string, page, limit int, cl, scope string, exclude catalogv2.TagExclusion,
-) ([]patchModel.PatchResource, int64, *errors.AppError) {
+) ([]patchModel.PatchResource, int64, error) {
 	keywords := searchKeywords(raw)
 	if len(keywords) == 0 {
 		return nil, 0, errors.ErrBadRequest("搜索关键词不能为空")
@@ -241,14 +238,13 @@ func (h *Handler) searchResourceLane(
 
 	excluded, err := h.excludedWorkIDs(ctx, exclude)
 	if err != nil {
-		slog.Warn("资源搜索解析屏蔽标签失败", "error", err)
-		return nil, 0, errors.ErrCatalogUnavailable("")
+		return nil, 0, response.Upstream(ctx, err, "")
 	}
 
 	var gids []int
 	if h.galgame != nil && !modelOnly {
 		matched, err := h.galgame.SearchGalgameIDs(ctx, raw, cl, searchResourceGalgameIDs, exclude)
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			slog.Warn("资源搜索的游戏名匹配失败，降级为仅匹配上传者填写的内容", "error", err)
 		}
 		gids = matched
@@ -262,25 +258,19 @@ func (h *Handler) searchResourceLane(
 			w.And(`patch_resource.model_name ILIKE ?`, like)
 			continue
 		}
-		w.And(`patch_resource.name ILIKE ? OR patch_resource.note ILIKE ? OR patch_resource.model_name ILIKE ?
-			OR patch_resource.localization_group_name ILIKE ? OR patch_resource.galgame_id = ANY(?::int[])`,
-			like, like, like, like, gids)
+		w.And(patchRepo.ResourceText+` ILIKE ? OR patch_resource.galgame_id = ANY(?::int[])`, like, gids)
 	}
 	patchRepo.WhereListable(&w, cl)
 	patchRepo.WhereNotIn(&w, "patch_resource.galgame_id", excluded)
 
-	total, err := h.patches.CountResources(ctx, w)
-	if err != nil {
-		return nil, 0, errors.ErrInternal("")
-	}
 	order := patchRepo.Order(`patch_resource.download DESC, patch_resource.id DESC`)
 	if len(gids) > 0 {
 		// Resources of the games the keyword names come first.
 		order = patchRepo.Order(w.Bind(`(patch_resource.galgame_id = ANY(?::int[])) DESC, `, gids)) + order
 	}
-	resources, err := h.patches.QueryResources(ctx, w, order, (page-1)*limit, limit)
+	resources, total, err := h.patches.SearchResources(ctx, w, order, (page-1)*limit, limit)
 	if err != nil {
-		return nil, 0, errors.ErrInternal("")
+		return nil, 0, err
 	}
 
 	resources = enricher.FilterByGalgameContentLimit(ctx, h.galgame, resources,
@@ -294,20 +284,13 @@ func (h *Handler) searchResourceLane(
 
 func (h *Handler) searchUserLane(
 	ctx context.Context, raw string, page, limit int,
-) ([]searchUserItem, int64, *errors.AppError) {
+) ([]searchUserItem, int64, error) {
 	if h.users == nil {
 		return nil, 0, errors.ErrInternal("用户搜索未启用")
 	}
 	briefs, err := h.users.Search(ctx, raw, searchUserMax)
 	if err != nil {
-		userclient.LogFailure(ctx, "站内搜索 OAuth users/search failed", err)
-		switch upstream.KindOf(err) {
-		case upstream.Unavailable:
-			return nil, 0, errors.New(50300, "登录服务暂不可用，请稍后再试", http.StatusServiceUnavailable)
-		case upstream.RateLimited:
-			return nil, 0, errors.ErrTooManyRequests("操作过于频繁，请稍后再试")
-		}
-		return nil, 0, errors.ErrInternal("用户搜索失败")
+		return nil, 0, response.Upstream(ctx, err, "")
 	}
 
 	items := make([]searchUserItem, 0, len(briefs))
