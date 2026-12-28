@@ -49,8 +49,7 @@ func (m *Mux) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Reque
 }
 
 func (m *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Fiber served /message/ and /message as one route, and the site has always
-	// been called both ways.
+	// /message/ and /message have always been one route, and callers use both.
 	if p := r.URL.Path; len(p) > 1 && strings.HasSuffix(p, "/") {
 		trimmed := *r.URL
 		trimmed.Path = strings.TrimRight(p, "/")

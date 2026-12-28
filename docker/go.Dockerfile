@@ -1,6 +1,6 @@
 #
 # Parametric build for moyu's PURE-GO binaries: the HTTP server (cmd/server)
-# and the one-off cmd/migrate / sync-moemoepoint / remap-patch-ids / etc. tools.
+# and cmd/migrate. docker/tools.Dockerfile bundles the rest.
 #
 # moyu has NO cgo dependencies (pgx + disintegration/imaging are pure Go), so
 # every binary is a CGO_ENABLED=0 static binary on distroless — there is no

@@ -73,13 +73,6 @@ type ChatQuoteView struct {
 	Content    string `json:"content"`
 }
 
-type ChatMessageSeen struct {
-	ID            int       `json:"id"`
-	ChatMessageID int       `json:"chat_message_id"`
-	UserID        int       `json:"user_id"`
-	ReadAt        time.Time `json:"read_at"`
-}
-
 type ChatMessageReaction struct {
 	ID            int       `json:"id"`
 	Emoji         string    `json:"emoji"`
@@ -87,11 +80,4 @@ type ChatMessageReaction struct {
 	UserID        int       `json:"user_id"`
 	Created       time.Time `json:"created"`
 	Updated       time.Time `json:"updated"`
-}
-
-type ChatMessageEditHistory struct {
-	ID              int       `json:"id"`
-	PreviousContent string    `json:"previous_content"`
-	ChatMessageID   int       `json:"chat_message_id"`
-	EditedAt        time.Time `json:"edited_at"`
 }

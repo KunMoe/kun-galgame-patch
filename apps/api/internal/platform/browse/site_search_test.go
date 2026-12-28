@@ -21,7 +21,7 @@ import (
 )
 
 // Every dependency is nil on purpose: the guards have to answer before a lane
-// touches GORM or the catalog client, so a regression shows up as a panic
+// touches the database or the catalog client, so a regression shows up as a panic
 // rather than a 500 nobody reads.
 func newSearchTestApp(t *testing.T) *testutil.TestApp {
 	h := NewHandler(nil, nil, nil, nil, nil, nil, nil)

@@ -27,10 +27,6 @@ func (c *catalogClaimedBy) renderable() bool {
 	return c == nil || c.State != catalogClaimStateHidden
 }
 
-func (c *catalogClaimedBy) live() bool {
-	return c != nil && isGIDClaimSite(c.Site) && c.State == catalogClaimStateLive
-}
-
 type catalogRef struct {
 	Source     string `json:"source"`
 	ExternalID string `json:"external_id"`
@@ -80,35 +76,6 @@ type catalogWorkListItem struct {
 	Covers    *catalogCoverSlots              `json:"covers"`
 	Refs      []catalogRef                    `json:"refs"`
 	Labels    []catalogWorkLabel              `json:"labels"`
-}
-
-type catalogWorksListData struct {
-	Items      []catalogWorkListItem `json:"items"`
-	NextCursor *string               `json:"next_cursor"`
-}
-
-type catalogWorksSearchData struct {
-	Total int64                 `json:"total"`
-	Page  int                   `json:"page"`
-	Limit int                   `json:"limit"`
-	Items []catalogWorkListItem `json:"items"`
-}
-
-type catalogCalendarMeta struct {
-	Today    string `json:"today"`
-	MinMonth string `json:"min_month"`
-	MaxMonth string `json:"max_month"`
-	HasPrev  *bool  `json:"has_prev"`
-	HasNext  *bool  `json:"has_next"`
-}
-
-type catalogCalendarData struct {
-	Month      string                `json:"month"`
-	Year       string                `json:"year"`
-	Count      int64                 `json:"count"`
-	Items      []catalogWorkListItem `json:"items"`
-	NextCursor *string               `json:"next_cursor"`
-	Meta       catalogCalendarMeta   `json:"meta"`
 }
 
 type catalogWorkIntro struct {

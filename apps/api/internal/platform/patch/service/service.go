@@ -758,11 +758,6 @@ func (s *PatchService) ToggleResourceFavorite(ctx context.Context, resourceID, u
 	return true, nil
 }
 
-func (s *PatchService) IsResourceFavorited(ctx context.Context, userID, resourceID int) bool {
-	_, err := s.repo.FindResourceFavorite(ctx, userID, resourceID)
-	return err == nil
-}
-
 // ToggleFavorite and IsFavorited used to read and write
 // user_patch_favorite_relation. Favourites are catalog folder memberships
 // since the cutover; see service/folders.go. The table is frozen as rollback

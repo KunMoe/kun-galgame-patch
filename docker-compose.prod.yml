@@ -151,8 +151,8 @@ services:
   # ─────────────────────── one-off jobs (profile: jobs) ──────────────────────
   # Run AFTER infra postgres up + kungalgame_patch exists.
 
-  # All cmd/* binaries (migrate-oauth-prep / remap-patch-ids / backfill-release-date):
-  #   docker compose -f docker-compose.prod.yml --profile jobs run --rm tools remap-patch-ids
+  # All cmd/* binaries (config-secrets / import-saves / catalog-mirror-sync / ...):
+  #   docker compose -f docker-compose.prod.yml --profile jobs run --rm tools image-audit
   tools:
     image: ghcr.io/kunmoe/moyu-tools:latest
     pull_policy: always

@@ -24,7 +24,7 @@ const homeGalgameCount = 12
 
 // EnrichPatches drops the rows the catalog answers as outside the reader's
 // content limit, and it runs after the SQL LIMIT — so asking for 12 rendered 6
-// under the default SFW gate. ScopeListablePatches now filters the axis in
+// under the default SFW gate. WhereListable now filters the axis in
 // SQL, but a row catalog has not been mirrored for yet still passes it and can
 // still be dropped, so the strip keeps reading wider and cutting. The extra
 // rows cost nothing: enrichment batches up to 100 ids in one catalog call

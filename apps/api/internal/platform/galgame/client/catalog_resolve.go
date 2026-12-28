@@ -30,7 +30,7 @@ func (g catalogGate) allows(displayLimit string) bool {
 	return g.contentLimit == "" || g.contentLimit == displayLimit
 }
 
-// A page id IS the catalog work id (migration 037 / cmd/align-patch-ids), so
+// A page id IS the catalog work id (migration 037), so
 // there is no bridge to cross and nothing to cache. What used to live here --
 // a `curated` ref lookup, a `galgame_wiki` lookup against a source key catalog
 // does not have, an identity fallback guarded against the 10,289 gids that

@@ -15,9 +15,6 @@ func TestClaimSiteAcceptedOnBothSpellings(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.site, func(t *testing.T) {
 			c := &catalogClaimedBy{Site: tc.site, WorkID: 4321, State: catalogClaimStateLive}
-			if got := c.live(); got != tc.want {
-				t.Errorf("live() on site %q = %v, want %v", tc.site, got, tc.want)
-			}
 			if got := claimStateOf(c); (got == catalogClaimStateLive) != tc.want {
 				t.Errorf("claimStateOf on site %q = %q", tc.site, got)
 			}

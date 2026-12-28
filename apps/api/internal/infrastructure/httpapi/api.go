@@ -33,7 +33,7 @@ var Literals = []string{
 func New(mux *Mux, guard *middleware.Guard) Router {
 	cfg := huma.DefaultConfig("KUN Galgame Patch API", "1.0.0")
 	cfg.Info.Description = "The first-party API of moyu.moe. Every answer is an envelope: `code` is 0 on success and the site's error code otherwise."
-	api := humago.NewWithPrefix(mux, Prefix, Configure(cfg))
+	api := humago.NewWithPrefix(mux, Prefix, configure(cfg))
 	api.OpenAPI().Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		sessionScheme: {Type: "apiKey", In: "cookie", Name: middleware.SessionCookieName,
 			Description: "Opaque session cookie set by POST /auth/oauth/callback."},
@@ -42,10 +42,10 @@ func New(mux *Mux, guard *middleware.Guard) Router {
 	return Router{api: api, guard: guard}
 }
 
-// Configure is what every API of this service shares: no routes of huma's own,
+// configure turns huma into this API: no routes of its own,
 // tolerant of unknown fields, and lists that are never null.
-func Configure(cfg huma.Config) huma.Config {
-	installDialects()
+func configure(cfg huma.Config) huma.Config {
+	installEnvelope()
 	cfg.OpenAPIPath, cfg.DocsPath, cfg.SchemasPath = "", "", ""
 	cfg.CreateHooks = nil
 	cfg.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", namer())
@@ -56,27 +56,13 @@ func Configure(cfg huma.Config) huma.Config {
 	return cfg
 }
 
-// Dialect turns a rejection huma makes itself into the API's error shape.
-type Dialect func(ctx huma.Context, status int, msg string, errs ...error) huma.StatusError
+var installOnce sync.Once
 
-var (
-	dialects     = map[string]Dialect{}
-	dialectsOnce sync.Once
-)
-
-// Speak gives every operation under prefix its own error shape. The default is
-// the envelope.
-func Speak(prefix string, d Dialect) { dialects[prefix] = d }
-
-func installDialects() {
-	dialectsOnce.Do(func() {
+// huma keeps its error constructor and its array default in package variables.
+func installEnvelope() {
+	installOnce.Do(func() {
 		huma.DefaultArrayNullable = false
 		huma.NewErrorWithContext = func(ctx huma.Context, status int, msg string, errs ...error) huma.StatusError {
-			for prefix, speak := range dialects {
-				if u := ctx.URL(); strings.HasPrefix(u.Path, prefix) {
-					return speak(ctx, status, msg, errs...)
-				}
-			}
 			return refusal(ctx.Context(), status, msg, errs...)
 		}
 		huma.NewError = func(status int, msg string, errs ...error) huma.StatusError {
