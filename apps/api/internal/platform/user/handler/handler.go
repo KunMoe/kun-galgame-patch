@@ -1,22 +1,23 @@
 package handler
 
 import (
+	"context"
 	stderrors "errors"
-	"strconv"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/galgame/enricher"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/internal/platform/user/dto"
+	"kun-galgame-patch-api/internal/platform/user/model"
 	"kun-galgame-patch-api/internal/platform/user/service"
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/errors"
+	"kun-galgame-patch-api/pkg/moemoepoint"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/userclient"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type UserHandler struct {
@@ -29,292 +30,210 @@ func New(svc *service.UserService, galgame *galgameClient.Client, users *usercli
 	return &UserHandler{service: svc, galgame: galgame, users: users}
 }
 
-func getUID(c fiber.Ctx) (int, error) {
-	userID, err := strconv.Atoi(c.Params("id"))
-	if err != nil || userID < 1 {
-		return 0, errors.ErrBadRequest("invalid user ID")
-	}
-	return userID, nil
+type getUserInfoInput struct {
+	httpapi.PathID
+	filter.Audience
 }
 
-func (h *UserHandler) GetUserInfo(c fiber.Ctx) error {
-	userID, err := getUID(c)
+func (h *UserHandler) GetUserInfo(ctx context.Context, in *getUserInfoInput) (*dto.UserInfoResponse, error) {
+	currentUID := middleware.GetUserID(ctx)
+	info, err := h.service.GetUserInfo(ctx, in.ID, currentUID,
+		middleware.GetAccessToken(ctx), in.Limited())
 	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+		return nil, errors.ErrNotFound(err.Error())
 	}
 
-	currentUID := middleware.GetUserID(c)
-	info, err := h.service.GetUserInfo(c.Context(), userID, currentUID,
-		middleware.GetAccessToken(c), utils.ContentLimitForListBrowse(c))
-	if err != nil {
-		return response.Error(c, errors.ErrNotFound(err.Error()))
-	}
-
-	return response.OK(c, info)
+	return info, nil
 }
 
-func (h *UserHandler) GetUserFloating(c fiber.Ctx) error {
-	userID, err := getUID(c)
+func (h *UserHandler) GetUserFloating(ctx context.Context, in *httpapi.PathID) (*dto.UserInfoResponse, error) {
+	info, err := h.service.GetUserFloating(ctx, in.ID)
 	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+		return nil, errors.ErrNotFound(err.Error())
 	}
 
-	info, err := h.service.GetUserFloating(c.Context(), userID)
-	if err != nil {
-		return response.Error(c, errors.ErrNotFound(err.Error()))
-	}
-
-	return response.OK(c, info)
+	return info, nil
 }
 
-func (h *UserHandler) GetUserPatches(c fiber.Ctx) error {
-	userID, err := getUID(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
-	}
-
-	var req dto.GetUserProfileRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	if req.Page == 0 {
-		req.Page = 1
-	}
-	if req.Limit == 0 {
-		req.Limit = 10
-	}
-
-	cl := utils.ContentLimitForListBrowse(c)
-	patches, total, err := h.service.GetUserPatches(c.Context(), userID, req.Page, req.Limit, utils.IncludeEmptyGalgames(c), cl)
-	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-	return response.Paginated(c, enricher.EnrichPatchCards(c.Context(), h.galgame, h.users, patches, cl), total)
+type getUserPatchesInput struct {
+	httpapi.PathID
+	dto.GetUserProfileRequest
+	filter.Audience
+	filter.Empties
 }
 
-func (h *UserHandler) GetUserResources(c fiber.Ctx) error {
-	userID, err := getUID(c)
+func (h *UserHandler) GetUserPatches(ctx context.Context, in *getUserPatchesInput) (response.Page[enricher.GalgameCard], error) {
+	cl := in.Limited()
+	patches, total, err := h.service.GetUserPatches(ctx, in.ID, in.Page, in.Limit, in.IncludeEmpty, cl)
 	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+		return response.Page[enricher.GalgameCard]{}, errors.ErrInternal("")
 	}
+	return response.PageOf(enricher.EnrichPatchCards(ctx, h.galgame, h.users, patches, cl), total), nil
+}
 
-	var req dto.GetUserProfileRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	if req.Page == 0 {
-		req.Page = 1
-	}
-	if req.Limit == 0 {
-		req.Limit = 10
-	}
+type getUserResourcesInput struct {
+	httpapi.PathID
+	dto.GetUserProfileRequest
+	filter.Audience
+}
 
-	data, total, err := h.service.GetUserResources(c.Context(), userID, req.Page, req.Limit)
+func (h *UserHandler) GetUserResources(ctx context.Context, in *getUserResourcesInput) (response.Page[patchModel.PatchResource], error) {
+	data, total, err := h.service.GetUserResources(ctx, in.ID, in.Page, in.Limit)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return response.Page[patchModel.PatchResource]{}, errors.ErrInternal("")
 	}
-	data = enricher.FilterByGalgameContentLimit(c.Context(), h.galgame, data, func(r patchModel.PatchResource) int { return r.GalgameID }, utils.ContentLimitForListBrowse(c))
+	data = enricher.FilterByGalgameContentLimit(ctx, h.galgame, data, func(r patchModel.PatchResource) int { return r.GalgameID }, in.Limited())
 	patchModel.StripResourceSecrets(data)
-	return response.Paginated(c, data, total)
+	return response.PageOf(data, total), nil
 }
 
-func (h *UserHandler) GetUserFavorites(c fiber.Ctx) error {
-	userID, err := getUID(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
-	}
-
-	var req dto.GetUserProfileRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	if req.Page == 0 {
-		req.Page = 1
-	}
-	if req.Limit == 0 {
-		req.Limit = 10
-	}
-
-	cl := utils.ContentLimitForListBrowse(c)
-	viewer := middleware.GetUser(c)
-	isOwner := viewer != nil && viewer.ID == userID
-	patches, total, err := h.service.GetUserFavorites(c.Context(), userID,
-		middleware.GetAccessToken(c), isOwner, req.Page, req.Limit, true, cl)
-	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-	return response.Paginated(c, enricher.EnrichPatchCards(c.Context(), h.galgame, h.users, patches, cl), total)
+type getUserFavoritesInput struct {
+	httpapi.PathID
+	dto.GetUserProfileRequest
+	filter.Audience
 }
 
-func (h *UserHandler) GetUserContributions(c fiber.Ctx) error {
-	userID, err := getUID(c)
+func (h *UserHandler) GetUserFavorites(ctx context.Context, in *getUserFavoritesInput) (response.Page[enricher.GalgameCard], error) {
+	cl := in.Limited()
+	viewer := middleware.GetUser(ctx)
+	isOwner := viewer != nil && viewer.ID == in.ID
+	patches, total, err := h.service.GetUserFavorites(ctx, in.ID,
+		middleware.GetAccessToken(ctx), isOwner, in.Page, in.Limit, true, cl)
 	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+		return response.Page[enricher.GalgameCard]{}, errors.ErrInternal("")
 	}
-
-	var req dto.GetUserProfileRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	if req.Page == 0 {
-		req.Page = 1
-	}
-	if req.Limit == 0 {
-		req.Limit = 10
-	}
-
-	cl := utils.ContentLimitForListBrowse(c)
-	patches, total, err := h.service.GetUserContributions(c.Context(), userID, req.Page, req.Limit, utils.IncludeEmptyGalgames(c), cl)
-	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-	return response.Paginated(c, enricher.EnrichPatchCards(c.Context(), h.galgame, h.users, patches, cl), total)
+	return response.PageOf(enricher.EnrichPatchCards(ctx, h.galgame, h.users, patches, cl), total), nil
 }
 
-func followErr(c fiber.Ctx, err error) error {
+type getUserContributionsInput struct {
+	httpapi.PathID
+	dto.GetUserProfileRequest
+	filter.Audience
+	filter.Empties
+}
+
+func (h *UserHandler) GetUserContributions(ctx context.Context, in *getUserContributionsInput) (response.Page[enricher.GalgameCard], error) {
+	cl := in.Limited()
+	patches, total, err := h.service.GetUserContributions(ctx, in.ID, in.Page, in.Limit, in.IncludeEmpty, cl)
+	if err != nil {
+		return response.Page[enricher.GalgameCard]{}, errors.ErrInternal("")
+	}
+	return response.PageOf(enricher.EnrichPatchCards(ctx, h.galgame, h.users, patches, cl), total), nil
+}
+
+func followErr(ctx context.Context, err error) error {
 	if stderrors.Is(err, service.ErrFollowSelf) || stderrors.Is(err, service.ErrUserMissing) {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+		return errors.ErrBadRequest(err.Error())
 	}
 	msg := ""
 	if communityclient.RefusalOf(err) == communityclient.RefusalFollowingLimit {
 		msg = "关注人数已达上限（5000）"
 	}
-	return response.Upstream(c, err, msg)
+	return response.Upstream(ctx, err, msg)
 }
 
-func followListQuery(c fiber.Ctx) (dto.GetFollowListRequest, error) {
-	var req dto.GetFollowListRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return req, err
+func (h *UserHandler) Follow(ctx context.Context, in *httpapi.PathID) (*dto.FollowNotifyResponse, error) {
+	user := middleware.MustGetUser(ctx)
+	notify, err := h.service.Follow(ctx, user.ID, in.ID)
+	if err != nil {
+		return nil, followErr(ctx, err)
 	}
-	if req.Limit == 0 {
-		req.Limit = 20
-	}
-	return req, nil
+
+	return &dto.FollowNotifyResponse{Notify: notify}, nil
 }
 
-func (h *UserHandler) Follow(c fiber.Ctx) error {
-	userID, err := getUID(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
-	}
-
-	user := middleware.MustGetUser(c)
-	notify, err := h.service.Follow(c.Context(), user.ID, userID)
-	if err != nil {
-		return followErr(c, err)
-	}
-
-	return response.OK(c, dto.FollowNotifyResponse{Notify: notify})
+type setFollowNotifyInput struct {
+	httpapi.PathID
+	Body dto.FollowNotifyRequest
 }
 
-func (h *UserHandler) SetFollowNotify(c fiber.Ctx) error {
-	userID, err := getUID(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
-	}
-	var req dto.FollowNotifyRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	user := middleware.MustGetUser(c)
-	notify, err := h.service.SetFollowNotify(c.Context(), user.ID, userID, req.Notify)
+func (h *UserHandler) SetFollowNotify(ctx context.Context, in *setFollowNotifyInput) (*dto.FollowNotifyResponse, error) {
+	user := middleware.MustGetUser(ctx)
+	notify, err := h.service.SetFollowNotify(ctx, user.ID, in.ID, in.Body.Notify)
 	if stderrors.Is(err, service.ErrNotifyInvalid) {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+		return nil, errors.ErrBadRequest(err.Error())
 	}
 	if err != nil {
-		return response.Upstream(c, err, "您还没有关注该用户")
+		return nil, response.Upstream(ctx, err, "您还没有关注该用户")
 	}
-	return response.OK(c, dto.FollowNotifyResponse{Notify: notify})
+	return &dto.FollowNotifyResponse{Notify: notify}, nil
 }
 
-func (h *UserHandler) Unfollow(c fiber.Ctx) error {
-	userID, err := getUID(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+func (h *UserHandler) Unfollow(ctx context.Context, in *httpapi.PathID) (httpapi.Message, error) {
+	user := middleware.MustGetUser(ctx)
+	if err := h.service.Unfollow(ctx, user.ID, in.ID); err != nil {
+		return "", followErr(ctx, err)
 	}
 
-	user := middleware.MustGetUser(c)
-	if err := h.service.Unfollow(c.Context(), user.ID, userID); err != nil {
-		return followErr(c, err)
-	}
-
-	return response.OKMessage(c, "Unfollowed")
+	return "Unfollowed", nil
 }
 
-func (h *UserHandler) GetFollowers(c fiber.Ctx) error {
-	userID, err := getUID(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
-	}
-
-	req, err := followListQuery(c)
-	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	page, err := h.service.GetFollowers(c.Context(), userID, middleware.GetUserID(c), req.Cursor, req.Limit)
-	if err != nil {
-		return response.Upstream(c, err, "")
-	}
-	return response.OK(c, page)
+type getFollowersInput struct {
+	httpapi.PathID
+	dto.GetFollowListRequest
 }
 
-func (h *UserHandler) GetFollowing(c fiber.Ctx) error {
-	userID, err := getUID(c)
+func (h *UserHandler) GetFollowers(ctx context.Context, in *getFollowersInput) (*dto.FollowListResponse, error) {
+	page, err := h.service.GetFollowers(ctx, in.ID, middleware.GetUserID(ctx), in.Cursor, in.Limit)
 	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+		return nil, response.Upstream(ctx, err, "")
 	}
-
-	req, err := followListQuery(c)
-	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	page, err := h.service.GetFollowing(c.Context(), userID, middleware.GetUserID(c), req.Cursor, req.Limit)
-	if err != nil {
-		return response.Upstream(c, err, "")
-	}
-	return response.OK(c, page)
+	return page, nil
 }
 
-func (h *UserHandler) CheckIn(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	points, err := h.service.CheckIn(c.Context(), user.ID)
-	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	return response.OK(c, map[string]int{"moemoepoint": points})
+type getFollowingInput struct {
+	httpapi.PathID
+	dto.GetFollowListRequest
 }
 
-func (h *UserHandler) GetMoemoepointLog(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-
-	limit, _ := strconv.Atoi(c.Query("limit"))
-	if limit <= 0 || limit > 50 {
-		limit = 20
-	}
-	beforeID, _ := strconv.ParseInt(c.Query("before_id"), 10, 64)
-
-	items, hasMore, err := h.service.GetMoemoepointLog(c.Context(), user.ID, limit, beforeID, c.Query("reason"))
+func (h *UserHandler) GetFollowing(ctx context.Context, in *getFollowingInput) (*dto.FollowListResponse, error) {
+	page, err := h.service.GetFollowing(ctx, in.ID, middleware.GetUserID(ctx), in.Cursor, in.Limit)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	return response.OK(c, fiber.Map{"items": items, "has_more": hasMore})
+	return page, nil
 }
 
-func (h *UserHandler) SearchUsers(c fiber.Ctx) error {
-	var req dto.SearchUserRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
+type checkedIn struct {
+	Moemoepoint int `json:"moemoepoint"`
+}
 
-	users, err := h.service.SearchUsers(c.Context(), req.Query, 50)
+func (h *UserHandler) CheckIn(ctx context.Context, _ *struct{}) (*checkedIn, error) {
+	user := middleware.MustGetUser(ctx)
+	points, err := h.service.CheckIn(ctx, user.ID)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, errors.ErrBadRequest(err.Error())
 	}
 
-	return response.OK(c, users)
+	return &checkedIn{Moemoepoint: points}, nil
+}
+
+type moemoepointLog struct {
+	Items   []moemoepoint.LogEntry `json:"items"`
+	HasMore bool                   `json:"has_more"`
+}
+
+type getMoemoepointLogInput struct {
+	Limit    int    `query:"limit" default:"20" minimum:"1" maximum:"50"`
+	BeforeID int64  `query:"before_id" minimum:"0"`
+	Reason   string `query:"reason"`
+}
+
+func (h *UserHandler) GetMoemoepointLog(ctx context.Context, in *getMoemoepointLogInput) (*moemoepointLog, error) {
+	user := middleware.MustGetUser(ctx)
+
+	items, hasMore, err := h.service.GetMoemoepointLog(ctx, user.ID, in.Limit, in.BeforeID, in.Reason)
+	if err != nil {
+		return nil, response.Upstream(ctx, err, "")
+	}
+	return &moemoepointLog{Items: items, HasMore: hasMore}, nil
+}
+
+func (h *UserHandler) SearchUsers(ctx context.Context, in *dto.SearchUserRequest) ([]model.UserBasic, error) {
+	users, err := h.service.SearchUsers(ctx, in.Query, 50)
+	if err != nil {
+		return nil, response.Upstream(ctx, err, "")
+	}
+
+	return users, nil
 }
