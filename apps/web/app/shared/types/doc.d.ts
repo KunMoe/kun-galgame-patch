@@ -1,4 +1,4 @@
-// Admin /admin/doc shapes — matches apps/api/internal/doc/model AdminItem /
+// Admin /admin/doc shapes — matches apps/api/internal/platform/doc/model AdminItem /
 // AdminDetail. (Public /doc shapes reuse the KunPosts* types in about.d.ts.)
 
 interface DocAdminItem {

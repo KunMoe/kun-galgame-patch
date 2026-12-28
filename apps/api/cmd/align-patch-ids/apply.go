@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	patchMerge "kun-galgame-patch-api/internal/patch/merge"
+	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"

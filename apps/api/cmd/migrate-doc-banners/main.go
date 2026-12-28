@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	docModel "kun-galgame-patch-api/internal/doc/model"
 	"kun-galgame-patch-api/internal/infrastructure/database"
+	docModel "kun-galgame-patch-api/internal/platform/doc/model"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/imageclient"
 	"kun-galgame-patch-api/pkg/logger"

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"

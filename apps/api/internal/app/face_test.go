@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	faceHandler "kun-galgame-patch-api/internal/face/handler"
+	faceHandler "kun-galgame-patch-api/internal/platform/face/handler"
 
 	"github.com/gofiber/fiber/v3"
 )
