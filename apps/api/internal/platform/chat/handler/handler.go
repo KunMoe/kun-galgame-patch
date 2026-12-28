@@ -94,7 +94,7 @@ func (h *ChatHandler) enrichMessages(ctx context.Context, msgs []chatModel.ChatM
 		}
 	}
 
-	if reactions, err := h.svc.ReactionsByMessageIDs(ids); err == nil && len(reactions) > 0 {
+	if reactions, err := h.svc.ReactionsByMessageIDs(ctx, ids); err == nil && len(reactions) > 0 {
 		ruids := make([]int, 0, len(reactions))
 		for _, r := range reactions {
 			ruids = append(ruids, r.UserID)
@@ -112,7 +112,7 @@ func (h *ChatHandler) enrichMessages(ctx context.Context, msgs []chatModel.ChatM
 	}
 
 	if len(replyIDs) > 0 {
-		quoted, err := h.svc.MessagesByIDs(replyIDs)
+		quoted, err := h.svc.MessagesByIDs(ctx, replyIDs)
 		if err == nil && len(quoted) > 0 {
 			roomID := msgs[0].ChatRoomID
 			qSenderIDs := make([]int, 0, len(quoted))
@@ -160,7 +160,7 @@ func getMessageIDParam(c fiber.Ctx) (int, error) {
 
 func (h *ChatHandler) ListRooms(c fiber.Ctx) error {
 	user := middleware.MustGetUser(c)
-	rooms, err := h.svc.ListRooms(user.ID)
+	rooms, err := h.svc.ListRooms(c.Context(), user.ID)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -182,7 +182,7 @@ func (h *ChatHandler) ListRooms(c fiber.Ctx) error {
 		}
 	}
 
-	lastMsgs, lmErr := h.svc.LatestMessagePerRoom(roomIDs)
+	lastMsgs, lmErr := h.svc.LatestMessagePerRoom(c.Context(), roomIDs)
 	if lmErr != nil {
 		slog.Warn("LatestMessagePerRoom failed; room list will omit previews", "error", lmErr)
 	}
@@ -258,7 +258,7 @@ func (h *ChatHandler) CreateRoom(c fiber.Ctx) error {
 	if err := utils.ParseAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	room, err := h.svc.CreateGroupRoom(user.ID, req.Name, req.Avatar)
+	room, err := h.svc.CreateGroupRoom(c.Context(), user.ID, req.Name, req.Avatar)
 	if err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
@@ -268,7 +268,7 @@ func (h *ChatHandler) CreateRoom(c fiber.Ctx) error {
 func (h *ChatHandler) GetRoomDetail(c fiber.Ctx) error {
 	user := middleware.MustGetUser(c)
 	link := c.Params("link")
-	detail, err := h.svc.GetRoomDetail(user.ID, link)
+	detail, err := h.svc.GetRoomDetail(c.Context(), user.ID, link)
 	if err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
@@ -282,7 +282,7 @@ func (h *ChatHandler) JoinRoom(c fiber.Ctx) error {
 	if err := utils.ParseAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	room, err := h.svc.JoinRoomByLink(user.ID, req.Link)
+	room, err := h.svc.JoinRoomByLink(c.Context(), user.ID, req.Link)
 	if err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
@@ -298,7 +298,7 @@ func (h *ChatHandler) StartPrivate(c fiber.Ctx) error {
 	if req.PeerUID == user.ID {
 		return response.Error(c, errors.ErrBadRequest("不能给自己发消息"))
 	}
-	room, err := h.svc.StartPrivateChat(user.ID, req.PeerUID)
+	room, err := h.svc.StartPrivateChat(c.Context(), user.ID, req.PeerUID)
 	if err != nil {
 		return response.Error(c, writeError(err))
 	}
@@ -320,9 +320,9 @@ func (h *ChatHandler) ListMessages(c fiber.Ctx) error {
 	var msgs []chatModel.ChatMessage
 	var err error
 	if ids := parseCSVInts(q.IDs); len(ids) > 0 {
-		msgs, err = h.svc.GetMessagesByIDsInRoom(user.ID, link, ids)
+		msgs, err = h.svc.GetMessagesByIDsInRoom(c.Context(), user.ID, link, ids)
 	} else {
-		msgs, err = h.svc.GetMessages(user.ID, link, q.After, q.Before, q.Limit)
+		msgs, err = h.svc.GetMessages(c.Context(), user.ID, link, q.After, q.Before, q.Limit)
 	}
 	if err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
@@ -358,7 +358,7 @@ func (h *ChatHandler) CreateMessage(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
-	msg, err := h.svc.CreateMessage(user.ID, link, req.Content, req.FileURL, req.ReplyToID)
+	msg, err := h.svc.CreateMessage(c.Context(), user.ID, link, req.Content, req.FileURL, req.ReplyToID)
 	if err != nil {
 		return response.Error(c, writeError(err))
 	}
@@ -380,7 +380,7 @@ func (h *ChatHandler) UpdateMessage(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
-	if err := h.svc.UpdateMessage(user.ID, id, req.Content); err != nil {
+	if err := h.svc.UpdateMessage(c.Context(), user.ID, id, req.Content); err != nil {
 		return response.Error(c, writeError(err))
 	}
 	return response.OKMessage(c, "消息已编辑")
@@ -392,7 +392,7 @@ func (h *ChatHandler) DeleteMessage(c fiber.Ctx) error {
 	if err != nil {
 		return response.Error(c, err.(*errors.AppError))
 	}
-	if err := h.svc.DeleteMessage(user.ID, middleware.Can(c, perm.ChatMessageDeleteAny), id); err != nil {
+	if err := h.svc.DeleteMessage(c.Context(), user.ID, middleware.Can(c, perm.ChatMessageDeleteAny), id); err != nil {
 		return response.Error(c, writeError(err))
 	}
 	return response.OKMessage(c, "消息已删除")
@@ -410,7 +410,7 @@ func (h *ChatHandler) ToggleReaction(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 
-	added, err := h.svc.ToggleReaction(user.ID, id, req.Emoji)
+	added, err := h.svc.ToggleReaction(c.Context(), user.ID, id, req.Emoji)
 	if err != nil {
 		return response.Error(c, writeError(err))
 	}
@@ -425,7 +425,7 @@ func (h *ChatHandler) MarkSeen(c fiber.Ctx) error {
 	if err := utils.ParseAndValidate(c, &req); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
-	if err := h.svc.MarkSeen(user.ID, link, req.MessageIDs); err != nil {
+	if err := h.svc.MarkSeen(c.Context(), user.ID, link, req.MessageIDs); err != nil {
 		return response.Error(c, errors.ErrBadRequest(err.Error()))
 	}
 	return response.OKMessage(c, "已标记")
