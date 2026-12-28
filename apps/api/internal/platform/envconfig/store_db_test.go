@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,13 +25,6 @@ func testDB(t *testing.T) *gorm.DB {
 	}
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
-		t.Fatal(err)
-	}
-	sql, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "060_config_store.up.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(string(sql)).Error; err != nil {
 		t.Fatal(err)
 	}
 	return db

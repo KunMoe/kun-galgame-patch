@@ -10,7 +10,7 @@
 #     --env-file docker/api.env ghcr.io/kunmoe/moyu-tools remap-patch-ids
 #
 # moyu has no cgo → pure static binaries. Build context MUST be the repo root.
-ARG GO_VERSION=1.26
+ARG GO_VERSION=1.27
 
 # ---- build ----
 FROM golang:${GO_VERSION}-trixie AS build
@@ -32,8 +32,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser
 WORKDIR /app
 COPY --from=build /out/ /usr/local/bin/
-# migrate reads SQL from ./migrations relative to WORKDIR (/app) at runtime;
-# without it the deferred migrations silently apply nothing.
-COPY apps/api/migrations /app/migrations
 USER appuser
 # No ENTRYPOINT: run a job by name, e.g. `docker run ... moyu-tools migrate`.
