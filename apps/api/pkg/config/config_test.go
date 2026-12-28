@@ -9,7 +9,7 @@ func TestProdDefaultsAreTheDeployment(t *testing.T) {
 		KEKEnv, "KUN_SERVER_PORT", "REDIS_HOST", "REDIS_PORT", "OAUTH_SERVER_URL", "OAUTH_CLIENT_ID",
 		"OAUTH_REDIRECT_URI", "KUN_NEXTMOE_API_BASE", "KUN_STORE_API_BASE", "KUN_IMAGE_SERVICE_BASE_URL",
 		"KUN_IMAGE_CDN_BASE", "KUN_ARTIFACT_SERVICE_BASE_URL", "KUN_TRUST_BASE_URL", "KUN_TRUST_SITE",
-		"KUN_TRUST_CALLBACK_URL", "KUN_COMMUNITY_API_BASE", "KUN_CHAT_API_BASE", "KUN_CHAT_ENABLED",
+		"KUN_TRUST_CALLBACK_URL", "KUN_COMMUNITY_API_BASE", "KUN_CHAT_API_BASE", "KUN_CHAT_ENABLED", "KUN_AGENT_API_BASE", "KUN_AGENT_MCP_ADDR",
 		"KUN_ACTIVITY_PUSH_ENABLED", "CORS_ALLOW_ORIGINS", "KUN_SITE_BASE_URL", "KUN_BOT_SUBMIT_USER_ID",
 	} {
 		t.Setenv(key, "")
@@ -36,6 +36,8 @@ func TestProdDefaultsAreTheDeployment(t *testing.T) {
 		"community":      cfg.Community.BaseURL,
 		"chat":           cfg.Chat.BaseURL,
 		"chat enabled":   cfg.Chat.Enabled,
+		"agent":          cfg.Agent.BaseURL,
+		"agent tools":    cfg.Agent.MCPAddr,
 		"activity push":  cfg.ActivityPush.Enabled,
 		"cors":           cfg.CORS.AllowOrigins,
 		"site":           cfg.Site.BaseURL,
@@ -59,6 +61,8 @@ func TestProdDefaultsAreTheDeployment(t *testing.T) {
 			"community":      "http://community:9282/api/v1/community",
 			"chat":           "http://chat:9285",
 			"chat enabled":   true,
+			"agent":          "http://infra-agent:9287",
+			"agent tools":    ":5216",
 			"activity push":  false,
 			"cors":           "https://www.moyu.moe,https://moyu.moe",
 			"site":           "https://www.moyu.moe",

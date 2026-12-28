@@ -74,7 +74,14 @@ const MANUAL_ICONS = [
   'lucide:square-code',
   'lucide:strikethrough',
   'lucide:text-quote',
-  'lucide:unlink'
+  'lucide:unlink',
+  // The agent's default suggestion groups and upload options name their icons
+  // in the persona response; a site's own may name others, which load at runtime.
+  'lucide:search',
+  'lucide:book-open',
+  'lucide:globe',
+  'lucide:file-text',
+  'lucide:file'
 ]
 
 // Icon references are always quoted string literals — `name="lucide:x"`,

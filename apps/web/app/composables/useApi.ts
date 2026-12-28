@@ -267,8 +267,11 @@ export const useApi = () => {
   return {
     url: (endpoint: string) => `${baseUrl}${appendContentLimit(endpoint)}`,
     get: <T>(endpoint: string) => request<T>(endpoint, { method: 'GET' }),
-    post: <T>(endpoint: string, body?: ApiBody) =>
-      request<T>(endpoint, { method: 'POST', body }),
+    post: <T>(
+      endpoint: string,
+      body?: ApiBody,
+      headers?: Record<string, string>
+    ) => request<T>(endpoint, { method: 'POST', body, headers }),
     put: <T>(endpoint: string, body?: Record<string, unknown>) =>
       request<T>(endpoint, { method: 'PUT', body }),
     // The admin deletes send a JSON `{ reason }` body; body is optional so

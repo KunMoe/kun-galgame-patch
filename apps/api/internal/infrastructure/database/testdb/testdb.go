@@ -22,6 +22,9 @@ import (
 var (
 	claimed  sync.Once
 	claimErr error
+	// holder keeps the lock's connection reachable. As a local variable it was
+	// garbage collected, which closed it and let two packages in at once.
+	holder *pgx.Conn
 )
 
 // Open skips the test when TEST_DATABASE_DSN is unset, except where
@@ -55,8 +58,8 @@ func Open(t testing.TB) *pgxpool.Pool {
 // when the test binary exits.
 func claim(dsn string, pool *pgxpool.Pool) error {
 	ctx := context.Background()
-	holder, err := pgx.Connect(ctx, dsn)
-	if err != nil {
+	var err error
+	if holder, err = pgx.Connect(ctx, dsn); err != nil {
 		return err
 	}
 	if _, err := holder.Exec(ctx, `SELECT pg_advisory_lock(hashtext('moyu.testdb'))`); err != nil {

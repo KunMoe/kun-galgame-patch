@@ -61,7 +61,7 @@ func SiteCORS(cfg config.CORSConfig) CORSPolicy {
 			return ""
 		},
 		Methods:     "GET, POST, PUT, DELETE, PATCH, OPTIONS",
-		Headers:     "Origin, Content-Type, Accept, Authorization",
+		Headers:     "Origin, Content-Type, Accept, Authorization, Idempotency-Key, Last-Event-ID",
 		Expose:      "X-Content-Truncated",
 		Credentials: true,
 	}

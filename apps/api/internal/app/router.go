@@ -6,6 +6,7 @@ import (
 	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	adminHandler "kun-galgame-patch-api/internal/platform/admin/handler"
+	"kun-galgame-patch-api/internal/platform/agent"
 	"kun-galgame-patch-api/internal/platform/archive"
 	authHandler "kun-galgame-patch-api/internal/platform/auth/handler"
 	"kun-galgame-patch-api/internal/platform/browse"
@@ -57,6 +58,7 @@ type domains struct {
 	history     *history.Handler
 	permissions *permission.Handler
 	variables   *envconfig.Handler
+	features    *agent.Features
 	bot         *botLane
 }
 
@@ -89,6 +91,7 @@ func (d domains) register(r httpapi.Router) {
 	d.uploads.Register(r)
 	d.docs.Register(r)
 	d.trust.Register(r)
+	d.features.Register(r)
 
 	admin := r.Tag("admin").User().NeedAny(perm.InGroup(perm.GroupAdmin)...)
 	d.admin.RegisterAdmin(admin)
@@ -108,10 +111,11 @@ func (d domains) register(r httpapi.Router) {
 	}
 }
 
-func newHandler(cors config.CORSConfig, guard *middleware.Guard, api domains, public *faceHandler.Handler, chat *im.Relay, traffic *middleware.Traffic) http.Handler {
+func newHandler(cors config.CORSConfig, guard *middleware.Guard, api domains, public *faceHandler.Handler, chat *im.Relay, assistant *agent.Relay, traffic *middleware.Traffic) http.Handler {
 	mux := httpapi.NewMux(refuse, httpapi.Literals...)
 	api.register(httpapi.New(mux, guard))
 	mux.Handle(httpapi.Prefix+"/im/{path...}", guard.UserHTTP(http.HandlerFunc(chat.Forward)))
+	assistant.Mount(mux, guard)
 	mux.HandleFunc("GET "+hikariPath, browse.HikariRetired)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
