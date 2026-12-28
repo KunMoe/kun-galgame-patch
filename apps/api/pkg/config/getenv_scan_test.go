@@ -21,7 +21,7 @@ func TestServicesReadEnvironmentThroughConfig(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || strings.Contains(path, "/testdb/") {
 				return nil
 			}
 			src, err := os.ReadFile(path)

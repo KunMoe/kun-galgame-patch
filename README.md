@@ -38,7 +38,7 @@
 - 采用 5 层模块结构 `model → dto → repository → service → handler`，模块按业务域划分：`auth` / `patch` / `user` / `chat` / `message` / `admin` / `galgame` / `about` / `setting` 等。
 - 纯 Go 图像处理（`disintegration/imaging` + `golang.org/x/image`，**无 CGO**），Markdown 渲染用 `goldmark`，定时任务用 `robfig/cron`，对象存储用 `minio-go`。
 - 多个可执行命令位于 `apps/api/cmd/`：`server`（HTTP 服务）、`migrate`（SQL 迁移）以及若干一次性数据迁移/回填工具。
-- SQL 迁移文件位于 `apps/api/migrations/`（`*.up.sql` / `*.down.sql` 成对）。
+- SQL 迁移文件位于 `apps/api/migrations/`（goose，内嵌在二进制里）。
 
 ### 前端 `apps/web`
 
@@ -109,7 +109,7 @@ pnpm test:api     # 后端 go test ./...
 pnpm format       # 前后端格式化（prettier / gofmt）
 ```
 
-数据库迁移在 `apps/api` 内执行：构建并运行 `migrate` 命令（容器化部署见下文 `docker compose run --rm migrate`）。
+数据库迁移在 `apps/api` 内执行：`make migrate-up`（`migrate-status` 查看状态；容器化部署见下文 `docker compose run --rm migrate`）。
 
 ## 部署
 
