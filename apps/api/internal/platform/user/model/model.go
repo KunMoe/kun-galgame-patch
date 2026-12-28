@@ -8,22 +8,20 @@ import (
 )
 
 type UserMessage struct {
-	ID          int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	Type        string    `gorm:"not null" json:"type"`
-	Content     string    `gorm:"type:varchar(10007)" json:"content"`
-	Status      int       `gorm:"default:0" json:"status"`
-	Link        string    `gorm:"type:varchar(1007);default:''" json:"link"`
+	ID          int       `json:"id"`
+	Type        string    `json:"type"`
+	Content     string    `json:"content"`
+	Status      int       `json:"status"`
+	Link        string    `json:"link"`
 	SenderID    *int      `json:"sender_id"`
 	RecipientID *int      `json:"recipient_id"`
-	Created     time.Time `gorm:"autoCreateTime" json:"created"`
-	Updated     time.Time `gorm:"autoUpdateTime" json:"updated"`
+	Created     time.Time `json:"created"`
+	Updated     time.Time `json:"updated"`
 
-	Sender *patchModel.PatchUser `gorm:"-" json:"sender,omitempty"`
+	Sender *patchModel.PatchUser `json:"sender,omitempty"`
 
-	GalgameName map[string]string `gorm:"-" json:"galgame_name,omitempty"`
+	GalgameName map[string]string `json:"galgame_name,omitempty"`
 }
-
-func (UserMessage) TableName() string { return "user_message" }
 
 type UserBasic struct {
 	ID              int    `json:"id"`

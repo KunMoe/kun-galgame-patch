@@ -30,7 +30,7 @@ func newFollowClient(t *testing.T, h http.HandlerFunc) *communityclient.Client {
 
 type fakePresence map[int]bool
 
-func (f fakePresence) Exists(id int) (bool, error) {
+func (f fakePresence) Exists(_ context.Context, id int) (bool, error) {
 	return f[id], nil
 }
 

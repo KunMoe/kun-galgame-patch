@@ -46,7 +46,7 @@ func (f *oauthCallbackFake) serve(t *testing.T) string {
 func postCallback(t *testing.T, f *oauthCallbackFake) (int, int) {
 	t.Helper()
 	svc := service.New(nil, nil, config.OAuthConfig{ServerURL: f.serve(t), ClientID: "moyu", ClientSecret: "s"})
-	h := New(svc, nil, nil, nil, nil)
+	h := New(svc, nil, nil, nil)
 	ta := testutil.NewTestApp(t)
 	ta.App.Post("/auth/oauth/callback", h.OAuthCallback)
 

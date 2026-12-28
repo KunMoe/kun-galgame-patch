@@ -17,7 +17,7 @@ var (
 )
 
 type userPresence interface {
-	Exists(id int) (bool, error)
+	Exists(ctx context.Context, id int) (bool, error)
 }
 
 type briefLookup interface {
@@ -35,7 +35,7 @@ func (s *UserService) Follow(ctx context.Context, followerID, followingID int) (
 	if followerID == followingID {
 		return "", ErrFollowSelf
 	}
-	ok, err := s.presence.Exists(followingID)
+	ok, err := s.presence.Exists(ctx, followingID)
 	if err != nil {
 		return "", err
 	}
@@ -64,7 +64,7 @@ func (s *UserService) SetFollowNotify(ctx context.Context, followerID, following
 }
 
 func (s *UserService) Unfollow(ctx context.Context, followerID, followingID int) error {
-	ok, err := s.presence.Exists(followingID)
+	ok, err := s.presence.Exists(ctx, followingID)
 	if err != nil {
 		return err
 	}

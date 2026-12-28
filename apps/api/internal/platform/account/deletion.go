@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	"kun-galgame-patch-api/internal/infrastructure/cronstate"
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/pkg/userclient"
-
-	"gorm.io/gorm"
 )
 
 const (
@@ -34,8 +34,8 @@ type DeletionSync struct {
 	cursors CursorStore
 }
 
-func NewDeletionSync(db *gorm.DB, feed DeletedFeed, purger Purger) *DeletionSync {
-	return &DeletionSync{feed: feed, purger: purger, cursors: cronCursor{db: db}}
+func NewDeletionSync(db database.Conn, feed DeletedFeed, purger Purger) *DeletionSync {
+	return &DeletionSync{feed: feed, purger: purger, cursors: cronstate.NewCursor(db, deletionCronName)}
 }
 
 // Sync stops at the first account it fails to purge and keeps that page's
@@ -72,28 +72,4 @@ func (s *DeletionSync) Sync(ctx context.Context) (int, error) {
 		}
 	}
 	return purged, nil
-}
-
-type cronCursor struct{ db *gorm.DB }
-
-func (c cronCursor) Load(ctx context.Context) (string, error) {
-	var rows []string
-	if err := c.db.WithContext(ctx).Raw(
-		`SELECT COALESCE(last_cursor, '') FROM cron_state WHERE name = ?`, deletionCronName,
-	).Scan(&rows).Error; err != nil {
-		return "", fmt.Errorf("read deleted-account cursor: %w", err)
-	}
-	if len(rows) == 0 {
-		return "", nil
-	}
-	return rows[0], nil
-}
-
-func (c cronCursor) Save(ctx context.Context, cursor string) error {
-	return c.db.WithContext(ctx).Exec(`
-		INSERT INTO cron_state(name, last_id, last_cursor, updated_at)
-		VALUES (?, 0, ?, NOW())
-		ON CONFLICT(name) DO UPDATE
-		SET last_cursor = EXCLUDED.last_cursor, updated_at = EXCLUDED.updated_at
-	`, deletionCronName, cursor).Error
 }

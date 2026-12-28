@@ -20,20 +20,19 @@ import (
 	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
-	"gorm.io/gorm"
 )
 
 type AuthHandler struct {
 	service *service.AuthService
 	rdb     *redis.Client
-	db      *gorm.DB
 	users   *userclient.Client
 	points  *moemoepoint.Awarder
 }
 
-func New(svc *service.AuthService, rdb *redis.Client, db *gorm.DB, users *userclient.Client, points *moemoepoint.Awarder) *AuthHandler {
-	return &AuthHandler{service: svc, rdb: rdb, db: db, users: users, points: points}
+func New(svc *service.AuthService, rdb *redis.Client, users *userclient.Client, points *moemoepoint.Awarder) *AuthHandler {
+	return &AuthHandler{service: svc, rdb: rdb, users: users, points: points}
 }
 
 func (h *AuthHandler) OAuthCallback(c fiber.Ctx) error {
@@ -76,7 +75,7 @@ func (h *AuthHandler) OAuthCallback(c fiber.Ctx) error {
 		return response.Error(c, errors.ErrInternal("登录失败，请重新登录"))
 	}
 
-	localUser, err := h.service.FindOrCreateUserByID(userInfo.ID)
+	localUser, err := h.service.FindOrCreateUserByID(c.Context(), userInfo.ID)
 	if err != nil {
 		abandon("local user row", err)
 		return response.Error(c, errors.ErrInternal("登录失败，请重新登录"))
@@ -84,10 +83,7 @@ func (h *AuthHandler) OAuthCallback(c fiber.Ctx) error {
 
 	// ast-grep-ignore: no-go-in-fiber-handler -- c.IP() is cloned below
 	go func(userID int, ip string) {
-		h.db.Table("user").Where("id = ?", userID).Updates(map[string]any{
-			"last_login_time": time.Now().Format(time.RFC3339),
-			"ip":              ip,
-		})
+		h.service.RecordLogin(userID, ip)
 	}(userInfo.ID, strings.Clone(c.IP()))
 
 	session := &middleware.SessionData{
@@ -133,16 +129,16 @@ func (h *AuthHandler) Me(c fiber.Ctx) error {
 	user := middleware.MustGetUser(c)
 	roles := middleware.GetRoles(c)
 
-	var local authModel.User
-	if err := h.db.First(&local, user.ID).Error; err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
+	local, err := h.service.LocalUser(c.Context(), user.ID)
+	if err != nil {
+		if stderrors.Is(err, pgx.ErrNoRows) {
 			return response.Error(c, errors.ErrNotFound("user not found"))
 		}
 		slog.Error("read local user row", "userID", user.ID, "error", err)
 		return response.Error(c, errors.ErrInternal(""))
 	}
 
-	return response.OK(c, h.composeMe(c, &local, user.Sub, roles, middleware.GetSiteRoles(c),
+	return response.OK(c, h.composeMe(c, local, user.Sub, roles, middleware.GetSiteRoles(c),
 		h.readContentStance(c)))
 }
 
