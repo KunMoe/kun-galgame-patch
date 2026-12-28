@@ -16,8 +16,8 @@ import (
 	"sort"
 	"strings"
 
-	"kun-galgame-patch-api/internal/envconfig"
 	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/envconfig"
 	"kun-galgame-patch-api/pkg/config"
 
 	"github.com/joho/godotenv"

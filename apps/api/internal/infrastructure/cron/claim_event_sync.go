@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 
-	authModel "kun-galgame-patch-api/internal/auth/model"
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
-	patchModel "kun-galgame-patch-api/internal/patch/model"
-	userModel "kun-galgame-patch-api/internal/user/model"
+	authModel "kun-galgame-patch-api/internal/platform/auth/model"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
+	userModel "kun-galgame-patch-api/internal/platform/user/model"
 	"kun-galgame-patch-api/pkg/catalogv2"
 
 	"gorm.io/gorm"

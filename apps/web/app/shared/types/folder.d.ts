@@ -1,6 +1,6 @@
 // A folder is a catalog folder (nextmoe-infra /v2/me/folders), shared with the
 // forum: the same shelf, whichever site you file from. This site's API is a
-// thin face over it, see apps/api/internal/patch/service/folders.go.
+// thin face over it, see apps/api/internal/platform/patch/service/folders.go.
 //
 // `id` is the CATALOG folder id, not a patch id.
 type FolderVisibility = 'public' | 'private'

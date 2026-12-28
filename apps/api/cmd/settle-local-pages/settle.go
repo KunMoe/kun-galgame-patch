@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 
-	patchMerge "kun-galgame-patch-api/internal/patch/merge"
-	patchModel "kun-galgame-patch-api/internal/patch/model"
+	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
+	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 
 	"gorm.io/gorm"
 )

@@ -96,7 +96,7 @@ The contract, the importer and the deployment order live in infra's
   `<resource.id>` (kind 2), no prefix. A game wall's anchor is also the catalog
   work id (铁律 3), which is what lets infra's `cmd/retire-merged-comments` sweep
   a wall a merge stranded.
-- `internal/community/anchor` is still the only place that decides what is
+- `internal/platform/community/anchor` is still the only place that decides what is
   moyu's, and an anchor it does not recognise is dropped from a feed rather than
   linked. That is not dead code under one tenant: `GET /posts` and
   `GET /search/posts` answer this site's threads **plus** every catalog-anchored
@@ -124,7 +124,7 @@ The contract, the importer and the deployment order live in infra's
 - **Comment notifications are written by community, not by the write path.**
   Replies, mentions (`mention_user_ids` on `POST /comments`, at most 20), new
   comments on a followed wall and likes come out of community's outbox;
-  `internal/community/inbox` polls `GET /notifications/feed` every 20s into
+  `internal/platform/community/inbox` polls `GET /notifications/feed` every 20s into
   `user_message` (upsert on `community_notification_id`, migration 041) and
   forwards the reads users make. Writing a reply / mention / like notice locally
   again sends every one twice. That includes a mention an edit adds: since

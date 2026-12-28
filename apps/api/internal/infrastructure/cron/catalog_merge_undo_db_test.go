@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	patchMerge "kun-galgame-patch-api/internal/patch/merge"
+	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
 	"kun-galgame-patch-api/pkg/catalogv2"
 
 	"gorm.io/driver/postgres"

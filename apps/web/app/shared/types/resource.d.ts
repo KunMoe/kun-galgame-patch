@@ -1,4 +1,4 @@
-// Matches apps/api/internal/patch/model/model.go PatchResource.
+// Matches apps/api/internal/platform/patch/model/model.go PatchResource.
 interface PatchResource {
   id: number
   storage: string

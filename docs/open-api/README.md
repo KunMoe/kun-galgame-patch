@@ -104,6 +104,6 @@ CORS 白名单（18 个合作方域名）和 Nitro 代理都保留：合作方�
 两道闸：
 
 - **写入侧**：用户发布或编辑资源时，`type` / `language` / `platform` 按同一套词表校验，`storage` 只收 `s3` / `user`。此前只校验了个数，响应里声明的枚举只是碰巧成立。2026-09-19 实测线上全部数据都落在词表内。
-- **spec 与解析器**：`internal/face/service/spec_test.go` 读这份 YAML，比对三套词表、`sort`、各操作的 `include`，以及 `FieldError.parameter` 与实际声明的参数集合。spec 是手写的，任何一边单独加值都会让这个测试红。
+- **spec 与解析器**：`internal/platform/face/service/spec_test.go` 读这份 YAML，比对三套词表、`sort`、各操作的 `include`，以及 `FieldError.parameter` 与实际声明的参数集合。spec 是手写的，任何一边单独加值都会让这个测试红。
 
 infra 侧：门户 `apps/developer/scripts/sync-specs.mjs` 的 `buildParams` 只读参数 schema 顶层的 `enum`，数组参数要读 `items.enum`，并解开 `items.$ref`，否则参考页上这几个参数只显示 `array`，看不到取值。

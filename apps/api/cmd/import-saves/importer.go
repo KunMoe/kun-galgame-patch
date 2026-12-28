@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"time"
 
-	authModel "kun-galgame-patch-api/internal/auth/model"
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
-	"kun-galgame-patch-api/internal/patch/model"
+	authModel "kun-galgame-patch-api/internal/platform/auth/model"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/utils"
 

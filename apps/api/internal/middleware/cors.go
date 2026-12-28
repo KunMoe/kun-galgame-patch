@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"kun-galgame-patch-api/internal/face"
+	"kun-galgame-patch-api/internal/platform/face"
 	"kun-galgame-patch-api/pkg/config"
 
 	"github.com/gofiber/fiber/v3"

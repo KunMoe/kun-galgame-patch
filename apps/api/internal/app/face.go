@@ -1,8 +1,8 @@
 package app
 
 import (
-	"kun-galgame-patch-api/internal/face"
-	faceHandler "kun-galgame-patch-api/internal/face/handler"
+	"kun-galgame-patch-api/internal/platform/face"
+	faceHandler "kun-galgame-patch-api/internal/platform/face/handler"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/cors"

@@ -8,9 +8,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
 	"kun-galgame-patch-api/internal/infrastructure/database"
-	patchModel "kun-galgame-patch-api/internal/patch/model"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/logger"
 	"kun-galgame-patch-api/pkg/utils"

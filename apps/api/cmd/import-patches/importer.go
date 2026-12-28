@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
-	"kun-galgame-patch-api/internal/patch/model"
-	patchRepo "kun-galgame-patch-api/internal/patch/repository"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/patch/model"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/utils"
 

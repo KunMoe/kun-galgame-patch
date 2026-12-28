@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"time"
 
-	"kun-galgame-patch-api/internal/archive"
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
+	"kun-galgame-patch-api/internal/platform/archive"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/imageclient"
 

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/upstream"
 	"kun-galgame-patch-api/pkg/utils"
