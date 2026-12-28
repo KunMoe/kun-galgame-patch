@@ -125,7 +125,7 @@ func (h *MessageHandler) GetMessages(c fiber.Ctx) error {
 	}
 
 	user := middleware.MustGetUser(c)
-	messages, total, err := h.service.GetMessages(user.ID, req.Type, req.Page, req.Limit)
+	messages, total, err := h.service.GetMessages(c.Context(), user.ID, req.Type, req.Page, req.Limit)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -142,7 +142,7 @@ func (h *MessageHandler) GetAllMessages(c fiber.Ctx) error {
 	}
 
 	user := middleware.MustGetUser(c)
-	messages, total, err := h.service.GetMessages(user.ID, "", req.Page, req.Limit)
+	messages, total, err := h.service.GetMessages(c.Context(), user.ID, "", req.Page, req.Limit)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -154,7 +154,7 @@ func (h *MessageHandler) GetAllMessages(c fiber.Ctx) error {
 
 func (h *MessageHandler) GetUnreadTypes(c fiber.Ctx) error {
 	user := middleware.MustGetUser(c)
-	types, err := h.service.GetUnreadTypes(user.ID)
+	types, err := h.service.GetUnreadTypes(c.Context(), user.ID)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
