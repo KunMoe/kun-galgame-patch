@@ -269,7 +269,7 @@ func TestNarrowedMissSaysWhichHalfWasMissing(t *testing.T) {
 		t.Fatalf("isErr=%v cards=%d text=%q", isErr, len(cards), text)
 	}
 	text, _, _ = f.call(t, "show", "search_galgames", map[string]any{"q": "不存在"})
-	if !strings.Contains(text, "资料库工具") {
+	if !strings.Contains(text, "鲲 Galgame 论坛数据工具") {
 		t.Fatalf("a plain miss must point at the catalog: %q", text)
 	}
 }

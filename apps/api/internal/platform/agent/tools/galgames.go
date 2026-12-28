@@ -43,8 +43,8 @@ func describeFilters(p map[string]*jsonschema.Schema) {
 	n, ids := maxQuery, maxIDs
 	p["q"].MaxLength = &n
 	p["ids"].MaxItems = &ids
-	p["ids"].Description = "作品 id 列表（资料库工具给出的作品 id，和本站作品 id 是同一个数），只看这些作品，最多 50 个。" +
-		"从资料库查到一批作品（某会社、某声优、某标签的作品）后，用它一次查出其中哪些在本站有补丁。"
+	p["ids"].Description = "作品 id 列表（鲲 Galgame 论坛数据工具给出的作品 id，和本站作品 id 是同一个数），只看这些作品，最多 50 个。" +
+		"从鲲 Galgame 论坛数据查到一批作品（某会社、某声优、某标签的作品）后，用它一次查出其中哪些在本站有补丁。"
 	for _, k := range typeKeys {
 		p["type"].Enum = append(p["type"].Enum, k)
 	}
@@ -98,13 +98,13 @@ func getGalgameTool() *mcp.Tool {
 	}
 	one := 1.0
 	schema.Properties["id"].Minimum = &one
-	schema.Properties["id"].Description = "作品 id：search_galgames 结果里 # 后的数字、链接 /galgame/<id> 里的数字，或者资料库工具给出的作品 id（两边是同一个数）。"
+	schema.Properties["id"].Description = "作品 id：search_galgames 结果里 # 后的数字、链接 /galgame/<id> 里的数字，或者鲲 Galgame 论坛数据工具给出的作品 id（两边是同一个数）。"
 	return &mcp.Tool{
 		Name:  "get_galgame",
 		Title: "查看鲲 Galgame 补丁的作品",
 		Description: "按 id 读取鲲 Galgame 补丁（本站）的一部作品，以及本站每个补丁资源的名字、类型、语言、平台、AI 模型、汉化组、大小、托管方式、下载量、更新时间和说明摘录。" +
 			"用户问某部作品有没有汉化 / 中文补丁、有什么补丁、补丁多大、哪个补丁下载多、能不能在某平台用时都要调用，即使前面的列表里已经出现过它；" +
-			"用资料库工具确认了作品后，也用它的 id 调用这里看本站的补丁。只知道名字时先用 search_galgames 的 q 找到 id。" +
+			"用鲲 Galgame 论坛数据工具确认了作品后，也用它的 id 调用这里看本站的补丁。只知道名字时先用 search_galgames 的 q 找到 id。" +
 			"回答只依据这里列出的补丁，没有的就说没有。下载链接不在这里，请让用户打开资源页面下载。",
 		InputSchema: schema,
 		Annotations: readOnly(),
@@ -208,7 +208,7 @@ func (s *server) noGalgames(ctx context.Context, f Filter) (*mcp.CallToolResult,
 		return textResult("筛选：" + filterLine(f) + " — 本站没有符合这些条件、并且有补丁的作品。"), empty, nil
 	}
 	if conditions == "" {
-		return textResult("本站没有收录名字与「" + f.Query + "」匹配、并且有补丁的作品。它可能只是还没有人上传补丁：可以用资料库工具确认作品是否存在。"), empty, nil
+		return textResult("本站没有收录名字与「" + f.Query + "」匹配、并且有补丁的作品。它可能只是还没有人上传补丁：可以用鲲 Galgame 论坛数据工具确认作品是否存在。"), empty, nil
 	}
 	items, total, err := s.Store.Galgames(ctx, Filter{Query: f.Query, IDs: f.IDs, Limit: f.Limit, ContentLimit: f.ContentLimit})
 	if err != nil {
