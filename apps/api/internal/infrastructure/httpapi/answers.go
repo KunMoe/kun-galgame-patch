@@ -46,8 +46,9 @@ func schemaOf[T any](r huma.Registry) *huma.Schema {
 	return r.Schema(t, true, t.Name())
 }
 
+// PathID stops where the integer columns do; a larger id failed in the driver.
 type PathID struct {
-	ID int `path:"id" minimum:"1"`
+	ID int `path:"id" minimum:"1" maximum:"2147483647"`
 }
 
 type PathID64 struct {

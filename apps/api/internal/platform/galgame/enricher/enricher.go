@@ -205,32 +205,20 @@ type PatchSummaryDB interface {
 	ListPatches(ctx context.Context, ids []int) ([]patchModel.Patch, error)
 }
 
-func EnrichPatch(ctx context.Context, galgame *galgameClient.Client, users *userclient.Client, p *patchModel.Patch, contentLimit string) *GalgameCard {
-	if p == nil {
-		return nil
+// EnrichPatch draws one page's card. An error is Refusal's to answer.
+func EnrichPatch(ctx context.Context, galgame *galgameClient.Client, users *userclient.Client, p *patchModel.Patch, contentLimit string) (*GalgameCard, error) {
+	if galgame == nil {
+		return nil, errNoCatalog
+	}
+	brief, err := galgame.GetGalgameBrief(ctx, p.ID, contentLimit)
+	if err != nil {
+		return nil, err
 	}
 	card := baseCard(p)
 	card.User = resolveUser(ctx, users, p.UserID)
-	if galgame == nil || p.ID <= 0 {
-		if contentLimit != "" {
-			return nil
-		}
-		return &card
-	}
-	briefs, err := galgame.GalgameBatch(ctx, []int{p.ID}, contentLimit)
-	if err != nil {
-		slog.Warn("galgame 富化失败", "galgame_id", p.ID, "error", err)
-		if contentLimit != "" {
-			return nil
-		}
-		return &card
-	}
-	if len(briefs) == 0 {
-		return nil
-	}
-	applyGalgame(&card, &briefs[0])
+	applyGalgame(&card, brief)
 	card.Creator = resolveUserPtr(ctx, users, p.CreatorID)
-	return &card
+	return &card, nil
 }
 
 type PatchDetailTag struct {
@@ -295,9 +283,13 @@ func applyCatalogEntities(base *PatchDetailCard, g *galgameClient.GalgameFull) {
 	}
 }
 
-func EnrichPatchDetail(ctx context.Context, galgame *galgameClient.Client, users *userclient.Client, p *patchModel.Patch, contentLimit string, gallerySexual []int) *PatchDetailCard {
-	if p == nil {
-		return nil
+func EnrichPatchDetail(ctx context.Context, galgame *galgameClient.Client, users *userclient.Client, p *patchModel.Patch, contentLimit string, gallerySexual []int) (*PatchDetailCard, error) {
+	if galgame == nil {
+		return nil, errNoCatalog
+	}
+	env, err := galgame.GetGalgame(ctx, p.ID, contentLimit)
+	if err != nil {
+		return nil, err
 	}
 	base := &PatchDetailCard{}
 	base.GalgameCard = baseCard(p)
@@ -307,23 +299,7 @@ func EnrichPatchDetail(ctx context.Context, galgame *galgameClient.Client, users
 	base.Characters = []galgameClient.GalgameCharacter{}
 	base.Staff = []galgameClient.GalgameStaffGroup{}
 	base.Ratings = []galgameClient.GalgameRating{}
-
 	base.User = resolveUser(ctx, users, p.UserID)
-
-	if galgame == nil || p.ID <= 0 {
-		if contentLimit != "" {
-			return nil
-		}
-		return base
-	}
-	env, err := galgame.GetGalgame(ctx, p.ID, contentLimit)
-	if err != nil {
-		slog.Warn("galgame 详情富化失败", "galgame_id", p.ID, "error", err)
-		if contentLimit != "" {
-			return nil
-		}
-		return base
-	}
 
 	g := &env.Galgame
 	base.Name = g.Names()
@@ -346,7 +322,7 @@ func EnrichPatchDetail(ctx context.Context, galgame *galgameClient.Client, users
 	base.Galgame = detailBrief(g, contentLimit, gallerySexual)
 
 	applyCatalogEntities(base, g)
-	return base
+	return base, nil
 }
 
 func detailBrief(g *galgameClient.GalgameFull, contentLimit string, gallerySexual []int) *galgameClient.GalgameBrief {
@@ -501,35 +477,26 @@ func EnrichCalendarBriefs(briefs []galgameClient.GalgameBrief, patches map[int]p
 	return cards
 }
 
-func GalgameOnlyCard(ctx context.Context, galgame *galgameClient.Client, users *userclient.Client, gid int, contentLimit string) *GalgameCard {
-	if galgame == nil || gid <= 0 {
-		return nil
+// GalgameOnlyCard is EnrichPatch for a work this site has no page row for.
+func GalgameOnlyCard(ctx context.Context, galgame *galgameClient.Client, id int, contentLimit string) (*GalgameCard, error) {
+	if galgame == nil {
+		return nil, errNoCatalog
 	}
-	briefs, err := galgame.GalgameBatch(ctx, []int{gid}, contentLimit)
+	brief, err := galgame.GetGalgameBrief(ctx, id, contentLimit)
 	if err != nil {
-		return nil
-	}
-	var brief *galgameClient.GalgameBrief
-	for i := range briefs {
-		if briefs[i].ID == gid {
-			brief = &briefs[i]
-			break
-		}
-	}
-	if brief == nil {
-		return nil
+		return nil, err
 	}
 	card := CardFromBrief(brief)
-	return &card
+	return &card, nil
 }
 
-func GalgameOnlyDetail(ctx context.Context, galgame *galgameClient.Client, users *userclient.Client, gid int, contentLimit string, gallerySexual []int) *PatchDetailCard {
-	if galgame == nil || gid <= 0 {
-		return nil
+func GalgameOnlyDetail(ctx context.Context, galgame *galgameClient.Client, id int, contentLimit string, gallerySexual []int) (*PatchDetailCard, error) {
+	if galgame == nil {
+		return nil, errNoCatalog
 	}
-	env, err := galgame.GetGalgame(ctx, gid, contentLimit)
+	env, err := galgame.GetGalgame(ctx, id, contentLimit)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	g := &env.Galgame
 	base := &PatchDetailCard{}
@@ -563,5 +530,5 @@ func GalgameOnlyDetail(ctx context.Context, galgame *galgameClient.Client, users
 	}
 	base.Galgame = detailBrief(g, contentLimit, gallerySexual)
 	applyCatalogEntities(base, g)
-	return base
+	return base, nil
 }

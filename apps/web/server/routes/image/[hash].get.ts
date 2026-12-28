@@ -19,7 +19,7 @@ export default defineEventHandler((event) => {
   if (!match) {
     throw createError({ statusCode: 404, statusMessage: 'Not Found' })
   }
-  const [, hash, variant] = match
+  const [, hash = '', variant] = match
   const base = useRuntimeConfig().public.imageBed.replace(/\/$/, '')
   const suffix = variant ? `_${variant}` : ''
   const url = `${base}/${hash.slice(0, 2)}/${hash.slice(2, 4)}/${hash}${suffix}.webp`

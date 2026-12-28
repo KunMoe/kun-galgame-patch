@@ -11,7 +11,7 @@ import (
 type AppError struct {
 	Code       int           `json:"code" doc:"The site's error code"`
 	Message    string        `json:"message" doc:"Shown to the reader as is"`
-	Data       any           `json:"data" doc:"Null, except on a deleted work"`
+	Data       any           `json:"data" doc:"Null, except on a deleted or a hidden work"`
 	HTTPStatus int           `json:"-"`
 	RetryAfter time.Duration `json:"-"`
 }
@@ -33,8 +33,8 @@ func (e *AppError) GetHeaders() http.Header {
 // ContentType keeps huma from labelling the envelope application/problem+json.
 func (e *AppError) ContentType(string) string { return "application/json" }
 
-// WithData is for the one rejection that explains itself: a deleted work's page
-// carries why and when catalog deleted it.
+// WithData is for a rejection that explains itself: a deleted work's page carries
+// why and when catalog deleted it.
 func (e *AppError) WithData(data any) *AppError {
 	e.Data = data
 	return e
@@ -74,6 +74,14 @@ func ErrValidation(msg string) *AppError {
 	return New(42200, msg, http.StatusUnprocessableEntity)
 }
 
+// StatusReaderLeft is the answer to a reader who went away before there was one.
+// Nobody receives it; it keeps their leaving out of the 5xx count.
+const StatusReaderLeft = 499
+
+func ErrReaderLeft() *AppError {
+	return New(49900, "Client closed the request", StatusReaderLeft)
+}
+
 func ErrInternal(msg string) *AppError {
 	if msg == "" {
 		msg = "Internal server error"
@@ -90,6 +98,16 @@ func ErrGalgameNotFound(msg string) *AppError {
 
 func ErrWorkDeleted() *AppError {
 	return New(41001, "这部作品已被删除", http.StatusGone)
+}
+
+type hiddenWork struct {
+	GalgameID int `json:"galgame_id"`
+}
+
+// ErrWorkHidden names the work, because what a reader confirms is a work and a
+// resource's page does not carry its id.
+func ErrWorkHidden(galgameID int) *AppError {
+	return New(40410, "该内容含有成人向内容，已按您的内容设置隐藏", http.StatusNotFound).WithData(hiddenWork{galgameID})
 }
 
 func ErrAccountBanned(msg string) *AppError {

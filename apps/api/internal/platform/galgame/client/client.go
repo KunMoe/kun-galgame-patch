@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -13,6 +14,9 @@ import (
 )
 
 func IsAbsent(err error) bool { return catalogv2.IsNotFound(err) }
+
+// ErrHidden is a work catalog has and the reader's content limit does not show.
+var ErrHidden = errors.New("the reader's content limit hides this work")
 
 func MovedTarget(err error) (int64, bool) { return catalogv2.MergedInto(err) }
 
@@ -378,7 +382,7 @@ func (c *Client) GetGalgame(ctx context.Context, gid int, contentLimit string) (
 	}
 	full := catalogWorkToFull(&detail, revealsSexual(contentLimit))
 	if !gateFor(contentLimit).allows(full.ContentLimit) {
-		return nil, catalogv2.Absent("GET /v2/catalog/works/{id}")
+		return nil, ErrHidden
 	}
 	full.Relations = relatedWorks(w.Relations, contentLimit)
 	return &GalgameDetailEnvelope{Galgame: full}, nil
@@ -403,6 +407,22 @@ const BatchMaxIDs = 100
 
 func (c *Client) GalgameBatch(ctx context.Context, ids []int, contentLimit string) ([]GalgameBrief, error) {
 	return c.galgameBatch(ctx, ids, contentLimit, cardInclude)
+}
+
+// GetGalgameBrief reads one work, and tells one the content limit hides from one
+// catalog does not have. GalgameBatch leaves both out alike.
+func (c *Client) GetGalgameBrief(ctx context.Context, id int, contentLimit string) (*GalgameBrief, error) {
+	found, err := c.GalgameBatch(ctx, []int{id}, "")
+	if err != nil {
+		return nil, err
+	}
+	if len(found) == 0 {
+		return nil, catalogv2.Absent("GET /v2/catalog/works")
+	}
+	if !gateFor(contentLimit).allows(found[0].ContentLimit) {
+		return nil, ErrHidden
+	}
+	return &found[0], nil
 }
 
 // GalgameCardBatch hydrates the same rows for a list card, which prints a tag

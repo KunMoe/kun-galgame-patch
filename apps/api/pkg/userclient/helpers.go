@@ -2,6 +2,7 @@ package userclient
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"kun-galgame-patch-api/pkg/upstream"
@@ -43,6 +44,9 @@ func BriefMapByInt(ctx context.Context, c *Client, ids []int) map[int]*Brief {
 // WARN; moyu's own credential or request is an ERROR, because the reader only
 // ever sees blank names and the log is the one place it shows.
 func LogFailure(ctx context.Context, msg string, err error, attrs ...any) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
 	level := slog.LevelError
 	if k := upstream.KindOf(err); k == upstream.Unavailable || k == upstream.RateLimited {
 		level = slog.LevelWarn

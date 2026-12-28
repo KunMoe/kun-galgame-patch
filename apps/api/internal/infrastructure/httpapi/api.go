@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/reqinfo"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/jackc/pgx/v5"
 )
 
 const Prefix = "/api/v1"
@@ -109,14 +111,35 @@ func describe(err error) string {
 	return field + ": " + detail.Message
 }
 
+// Refused answers with a service's own wording, and leaves everything the service
+// did not word — a database error, a failed upstream, a reader who left — to
+// failure. A failed insert used to reach the reader as
+// `ERROR: value too long for type character varying(17) (SQLSTATE 22001)`.
+func Refused(err error, word func(string) *errors.AppError) error {
+	_, worded := stderrors.AsType[*errors.AppError](err)
+	_, upstreamFailed := upstream.As(err)
+	switch {
+	case stderrors.Is(err, pgx.ErrNoRows):
+		return errors.ErrNotFound("内容不存在或已被删除")
+	case worded, upstreamFailed, database.IsFault(err):
+		return err
+	}
+	return word(err.Error())
+}
+
 // failure is what a handler's error becomes. A handler returns an AppError for
 // a refusal it words itself, and anything else as it came.
 func failure(ctx context.Context, err error) error {
-	if refused, ok := stderrors.AsType[*errors.AppError](err); ok {
+	refused, ok := stderrors.AsType[*errors.AppError](err)
+	if ok && refused.HTTPStatus < http.StatusInternalServerError {
 		return refused
 	}
-	if ctx.Err() != nil {
-		return errors.New(49900, "Client closed the request", 499)
+	// Whatever the reader's leaving broke is not a fault of this service.
+	if stderrors.Is(ctx.Err(), context.Canceled) {
+		return errors.ErrReaderLeft()
+	}
+	if ok {
+		return refused
 	}
 	if _, ok := upstream.As(err); ok {
 		return response.Upstream(ctx, err, "")

@@ -1039,6 +1039,70 @@ func (q *Queries) ListRevisions(ctx context.Context, arg ListRevisionsParams) ([
 	return items, nil
 }
 
+const listSitemapPages = `-- name: ListSitemapPages :many
+SELECT id, resource_update_time AS updated FROM patch
+WHERE published AND catalog_deleted_at IS NULL AND content_limit = 'sfw'
+ORDER BY id DESC
+`
+
+type ListSitemapPagesRow struct {
+	ID      int
+	Updated time.Time
+}
+
+// No catalog gate runs behind this one, so an unmirrored rating is left out here
+// where every other list lets it pass.
+func (q *Queries) ListSitemapPages(ctx context.Context) ([]ListSitemapPagesRow, error) {
+	rows, err := q.db.Query(ctx, listSitemapPages)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSitemapPagesRow{}
+	for rows.Next() {
+		var i ListSitemapPagesRow
+		if err := rows.Scan(&i.ID, &i.Updated); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSitemapResources = `-- name: ListSitemapResources :many
+SELECT r.id, r.update_time AS updated FROM patch_resource r JOIN patch p ON p.id = r.galgame_id
+WHERE r.status = 0 AND p.catalog_deleted_at IS NULL AND p.content_limit = 'sfw'
+ORDER BY r.id DESC
+`
+
+type ListSitemapResourcesRow struct {
+	ID      int
+	Updated time.Time
+}
+
+func (q *Queries) ListSitemapResources(ctx context.Context) ([]ListSitemapResourcesRow, error) {
+	rows, err := q.db.Query(ctx, listSitemapResources)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSitemapResourcesRow{}
+	for rows.Next() {
+		var i ListSitemapResourcesRow
+		if err := rows.Scan(&i.ID, &i.Updated); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWrongPasswordArtifacts = `-- name: ListWrongPasswordArtifacts :many
 SELECT source_artifact_uuid FROM patch_resource_normalize
 WHERE state = 'failed' AND code = 'wrong_password' AND source_artifact_uuid = ANY($1::text[])

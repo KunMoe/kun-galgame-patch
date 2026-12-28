@@ -94,7 +94,7 @@ func (s *UserService) attachPatchSummaries(ctx context.Context, resources []patc
 func (s *UserService) cardInfo(ctx context.Context, userID int) (*dto.UserInfoResponse, *userclient.Brief, error) {
 	user, err := s.repo.FindByID(ctx, userID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("user not found")
+		return nil, nil, err
 	}
 
 	resp := &dto.UserInfoResponse{

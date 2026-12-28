@@ -2,15 +2,15 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"kun-galgame-patch-api/internal/infrastructure/markdown"
 	"kun-galgame-patch-api/internal/platform/chat/model"
 	"kun-galgame-patch-api/internal/platform/chat/repository"
-
-	"github.com/rs/xid"
 )
 
 var ErrPrivateMoved = errors.New("private chat moved to NextMoe chat")
@@ -28,20 +28,20 @@ func (s *ChatService) ListRooms(ctx context.Context, userID int) ([]model.ChatRo
 	return s.repo.ListRoomsByUser(ctx, userID)
 }
 
+// newRoomLink fits chat_room.link, a varchar(17). The 20-character ids used
+// before did not, and every group room failed to be created.
+func newRoomLink() string { return strings.ToLower(rand.Text()[:16]) }
+
 func (s *ChatService) CreateGroupRoom(ctx context.Context, ownerUID int, name, avatar string) (*model.ChatRoom, error) {
-	link := xid.New().String()
-	return s.repo.CreateRoom(ctx, ownerUID, name, link, markdown.NormalizeContentImageURLs(avatar))
+	return s.repo.CreateRoom(ctx, ownerUID, name, newRoomLink(), markdown.NormalizeContentImageURLs(avatar))
 }
 
 func (s *ChatService) JoinRoomByLink(ctx context.Context, userID int, link string) (*model.ChatRoom, error) {
 	room, err := s.repo.FindRoomByLink(ctx, link)
 	if err != nil {
-		return nil, fmt.Errorf("房间不存在")
+		return nil, err
 	}
-	if err := s.repo.AddMember(ctx, userID, room.ID); err != nil {
-		return nil, fmt.Errorf("加入失败: %w", err)
-	}
-	return room, nil
+	return room, s.repo.AddMember(ctx, userID, room.ID)
 }
 
 func (s *ChatService) StartPrivateChat(ctx context.Context, userID, peerUID int) (*model.ChatRoom, error) {
@@ -122,7 +122,7 @@ func (s *ChatService) CreateMessage(ctx context.Context, userID int, link string
 func (s *ChatService) UpdateMessage(ctx context.Context, userID, messageID int, newContent string) error {
 	m, err := s.repo.GetMessage(ctx, messageID)
 	if err != nil {
-		return fmt.Errorf("消息不存在")
+		return err
 	}
 	if m.SenderID != userID {
 		return fmt.Errorf("仅发送者可以编辑消息")
@@ -139,7 +139,7 @@ func (s *ChatService) UpdateMessage(ctx context.Context, userID, messageID int, 
 func (s *ChatService) DeleteMessage(ctx context.Context, userID int, isPrivileged bool, messageID int) error {
 	m, err := s.repo.GetMessage(ctx, messageID)
 	if err != nil {
-		return fmt.Errorf("消息不存在")
+		return err
 	}
 	if m.SenderID != userID && !isPrivileged {
 		return fmt.Errorf("仅发送者或版主可删除消息")
@@ -154,7 +154,7 @@ func (s *ChatService) DeleteMessage(ctx context.Context, userID int, isPrivilege
 func (s *ChatService) ToggleReaction(ctx context.Context, userID, messageID int, emoji string) (bool, error) {
 	m, err := s.repo.GetMessage(ctx, messageID)
 	if err != nil {
-		return false, fmt.Errorf("消息不存在")
+		return false, err
 	}
 	ok, err := s.repo.IsMember(ctx, userID, m.ChatRoomID)
 	if err != nil {
@@ -183,7 +183,7 @@ func (s *ChatService) refuseMovedRoom(ctx context.Context, roomID int) error {
 	}
 	room, err := s.repo.FindRoomByID(ctx, roomID)
 	if err != nil {
-		return fmt.Errorf("房间不存在")
+		return err
 	}
 	if room.Type == "PRIVATE" {
 		return ErrPrivateMoved
@@ -194,7 +194,7 @@ func (s *ChatService) refuseMovedRoom(ctx context.Context, roomID int) error {
 func (s *ChatService) resolveRoomForMember(ctx context.Context, userID int, link string) (*model.ChatRoom, error) {
 	room, err := s.repo.FindRoomByLink(ctx, link)
 	if err != nil {
-		return nil, fmt.Errorf("房间不存在")
+		return nil, err
 	}
 	ok, err := s.repo.IsMember(ctx, userID, room.ID)
 	if err != nil {

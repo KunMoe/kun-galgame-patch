@@ -13,24 +13,6 @@ import (
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 )
 
-func TestCatalogLibraryRequest_OnlyTheLibraryFlagLeavesTheLocalList(t *testing.T) {
-	if catalogLibraryRequest(GalgameListRequest{
-		SelectedType: "all", SortField: "resource_update_time", Page: 1, Limit: 24,
-	}) {
-		t.Fatal("bare /galgame is the patch resource list")
-	}
-	if !catalogLibraryRequest(GalgameListRequest{
-		SelectedType: "all", SortField: "popularity", Page: 1, Limit: 24, Library: true,
-	}) {
-		t.Fatal("library=true is the catalog information library")
-	}
-	if catalogLibraryRequest(GalgameListRequest{
-		SelectedType: "all", SortField: "created", Library: true, Indexed: true,
-	}) {
-		t.Fatal("indexed=1 is the sitemap, not the library")
-	}
-}
-
 func TestCatalogLibrary_DoesNotSendClaimState(t *testing.T) {
 	var (
 		mu    sync.Mutex

@@ -7,6 +7,7 @@ import (
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/comment/service"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/enricher"
 	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/errors"
@@ -57,8 +58,8 @@ type getPatchCommentsInput struct {
 }
 
 func (h *Handler) GetPatchComments(ctx context.Context, in *getPatchCommentsInput) (*service.Page, error) {
-	if !h.gate(ctx, in.ID, in.Limited()) {
-		return nil, errors.ErrNotFound("patch not found")
+	if err := h.gate(ctx, in.ID, in.Limited()); err != nil {
+		return nil, err
 	}
 
 	page, err := h.service.Wall(ctx, service.PatchSurface(in.ID),
@@ -95,8 +96,8 @@ type createPatchCommentInput struct {
 }
 
 func (h *Handler) CreatePatchComment(ctx context.Context, in *createPatchCommentInput) (*service.Item, error) {
-	if !h.gate(ctx, in.ID, in.Limited()) {
-		return nil, errors.ErrNotFound("patch not found")
+	if err := h.gate(ctx, in.ID, in.Limited()); err != nil {
+		return nil, err
 	}
 
 	user := middleware.MustGetUser(ctx)
@@ -207,8 +208,8 @@ func (h *Handler) LocateComment(ctx context.Context, in *locateCommentInput) (*s
 	if appErr != nil {
 		return nil, appErr
 	}
-	if !h.gate(ctx, res.GalgameID, in.Limited()) {
-		return nil, errors.ErrNotFound("comment not found")
+	if err := h.gate(ctx, res.GalgameID, in.Limited()); err != nil {
+		return nil, err
 	}
 	return res, nil
 }
@@ -267,25 +268,21 @@ func (h *Handler) GetUserComments(ctx context.Context, in *getUserCommentsInput)
 func (h *Handler) summaryDB() service.PatchSummaryDB { return h.patches }
 
 // gate keeps a wall behind the same content limit the page it belongs to is
-// behind: a comment read must not be the way an NSFW game leaks.
-func (h *Handler) gate(ctx context.Context, patchID int, contentLimit string) bool {
-	if h.galgame == nil {
-		return true
-	}
-	briefs, err := h.galgame.GalgameBatch(ctx, []int{patchID}, contentLimit)
-	if err != nil {
-		return false
-	}
-	return len(briefs) > 0
+// behind.
+func (h *Handler) gate(ctx context.Context, patchID int, contentLimit string) error {
+	return enricher.Gate(ctx, h.galgame, patchID, contentLimit)
 }
 
 func (h *Handler) resourceSurface(ctx context.Context, resourceID int, contentLimit string) (service.Surface, error) {
 	ref, err := h.service.ResourceRef(ctx, resourceID)
-	if err != nil || ref.Status == 2 {
+	if err != nil {
+		return service.Surface{}, httpapi.Refused(err, errors.ErrBadRequest)
+	}
+	if ref.Status == 2 {
 		return service.Surface{}, errors.ErrNotFound("resource not found")
 	}
-	if !h.gate(ctx, ref.GalgameID, contentLimit) {
-		return service.Surface{}, errors.ErrNotFound("resource not found")
+	if err := h.gate(ctx, ref.GalgameID, contentLimit); err != nil {
+		return service.Surface{}, err
 	}
 	return service.ResourceSurface(resourceID, ref.GalgameID), nil
 }

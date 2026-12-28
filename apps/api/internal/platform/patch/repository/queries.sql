@@ -9,6 +9,18 @@ SELECT * FROM patch WHERE id = ANY(@ids::int[]);
 -- name: ListExistingPatchIDs :many
 SELECT id FROM patch WHERE id = ANY(@ids::int[]);
 
+-- No catalog gate runs behind this one, so an unmirrored rating is left out here
+-- where every other list lets it pass.
+-- name: ListSitemapPages :many
+SELECT id, resource_update_time AS updated FROM patch
+WHERE published AND catalog_deleted_at IS NULL AND content_limit = 'sfw'
+ORDER BY id DESC;
+
+-- name: ListSitemapResources :many
+SELECT r.id, r.update_time AS updated FROM patch_resource r JOIN patch p ON p.id = r.galgame_id
+WHERE r.status = 0 AND p.catalog_deleted_at IS NULL AND p.content_limit = 'sfw'
+ORDER BY r.id DESC;
+
 -- name: CreatePatch :exec
 INSERT INTO patch (id, vndb_id, user_id, release_date, created, updated, resource_update_time)
 VALUES (@id, @vndb_id, @user_id, @release_date, now(), now(), now());

@@ -94,7 +94,7 @@ func (h *DocHandler) CreatePost(ctx context.Context, in *createPostInput) (*mode
 	user := middleware.MustGetUser(ctx)
 	doc, err := h.svc.Create(ctx, user.ID, in.Body)
 	if err != nil {
-		return nil, apperrors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, apperrors.ErrBadRequest)
 	}
 	return doc, nil
 }
@@ -107,10 +107,7 @@ type updatePostInput struct {
 func (h *DocHandler) UpdatePost(ctx context.Context, in *updatePostInput) (*model.Doc, error) {
 	doc, err := h.svc.Update(ctx, in.ID, in.Body)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, apperrors.ErrNotFound("文档不存在")
-		}
-		return nil, apperrors.ErrBadRequest(err.Error())
+		return nil, httpapi.Refused(err, apperrors.ErrBadRequest)
 	}
 	return doc, nil
 }

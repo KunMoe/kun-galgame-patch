@@ -1,4 +1,6 @@
 <script setup lang="ts">
+definePageMeta({ validate: isRecordRoute })
+
 defineOptions({ name: 'folder-detail' })
 
 const route = useRoute()
@@ -19,12 +21,14 @@ const page = computed({
 const limit = 24
 const pageHref = usePageHref()
 
+let readCode = 0
 const { data, pending } = await useAsyncData<FolderDetailResponse>(
   () => `folder-${folderId.value}`,
   async () => {
     const res = await api.get<FolderDetailResponse>(
       `/folder/${folderId.value}?page=${page.value}&limit=${limit}`
     )
+    readCode = res.code
     return res.code === 0 ? res.data : { folder: null, patches: [], total: 0 }
   },
   {
@@ -32,6 +36,7 @@ const { data, pending } = await useAsyncData<FolderDetailResponse>(
     watch: [page]
   }
 )
+usePageStatus(readCode)
 
 const totalPages = computed(() => Math.ceil((data.value?.total ?? 0) / limit))
 const onChangePage = (v: number) => {

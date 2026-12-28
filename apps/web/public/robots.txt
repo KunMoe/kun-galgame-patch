@@ -1,3 +1,11 @@
+# Backlink indexes: they sell what they crawl and send no readers.
+User-agent: AhrefsBot
+User-agent: DataForSeoBot
+User-agent: DotBot
+User-agent: SemrushBot
+User-agent: SERankingBacklinksBot
+Disallow: /
+
 User-agent: *
 Allow: /
 Disallow: /admin

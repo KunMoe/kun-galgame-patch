@@ -176,7 +176,7 @@ func (s *PatchService) TouchResourceUpdateTime(ctx context.Context, gid int) {
 func (s *PatchService) UpdatePatch(ctx context.Context, id, userID int, isPrivileged bool, vndbID string) error {
 	existing, err := s.repo.GetPatch(ctx, id)
 	if err != nil {
-		return fmt.Errorf("patch not found")
+		return err
 	}
 	if existing.UserID != userID && !isPrivileged {
 		return fmt.Errorf("no permission to modify this patch")
@@ -199,7 +199,7 @@ func (s *PatchService) UpdatePatch(ctx context.Context, id, userID int, isPrivil
 func (s *PatchService) DeletePatch(ctx context.Context, id, userID int, isAdmin bool) error {
 	patch, err := s.repo.GetPatch(ctx, id)
 	if err != nil {
-		return fmt.Errorf("patch not found")
+		return err
 	}
 	if patch.UserID != userID && !isAdmin {
 		return fmt.Errorf("no permission to delete this patch")
@@ -397,7 +397,7 @@ func (s *PatchService) CreateResource(ctx context.Context, resource *model.Patch
 
 	page, err := s.ensureLocalPatch(ctx, resource.GalgameID, userID)
 	if err != nil {
-		return fmt.Errorf("patch not found")
+		return err
 	}
 	if page.CatalogDeletedAt != nil {
 		return ErrWorkDeleted
@@ -448,7 +448,7 @@ func (s *PatchService) CreateResource(ctx context.Context, resource *model.Patch
 func (s *PatchService) UpdateResource(ctx context.Context, resourceID, userID int, update *model.PatchResource, reason string, actorRole int, canEditAny bool) (*model.PatchResource, error) {
 	existing, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
-		return nil, fmt.Errorf("resource not found")
+		return nil, err
 	}
 	if existing.UserID != userID && !canEditAny {
 		return nil, fmt.Errorf("can only edit your own resources")
@@ -629,7 +629,7 @@ func (s *PatchService) DeleteResource(ctx context.Context, resourceID, userID in
 func (s *PatchService) ToggleResourceDisable(ctx context.Context, resourceID, userID int, isPrivileged bool) (int, error) {
 	resource, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
-		return 0, fmt.Errorf("resource not found")
+		return 0, err
 	}
 	if resource.UserID != userID && !isPrivileged {
 		return 0, fmt.Errorf("no permission to operate on this resource")
@@ -649,17 +649,13 @@ func (s *PatchService) ToggleResourceDisable(ctx context.Context, resourceID, us
 func (s *PatchService) IncrementResourceDownload(ctx context.Context, resourceID int) error {
 	resource, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
-		return fmt.Errorf("resource not found")
+		return err
 	}
 	return s.repo.IncrementResourceDownload(ctx, resourceID, resource.GalgameID)
 }
 
 func (s *PatchService) GetResourceDownloadInfo(ctx context.Context, resourceID int) (*model.PatchResource, error) {
-	r, err := s.repo.GetResource(ctx, resourceID)
-	if err != nil {
-		return nil, fmt.Errorf("resource not found")
-	}
-	return r, nil
+	return s.repo.GetResource(ctx, resourceID)
 }
 
 func (s *PatchService) ResolveDownloadURL(ctx context.Context, r *model.PatchResource) error {
@@ -736,7 +732,7 @@ func (s *PatchService) settleResourceLike(ctx context.Context, resource *model.P
 func (s *PatchService) ToggleResourceFavorite(ctx context.Context, resourceID, userID int) (bool, error) {
 	resource, err := s.repo.GetResource(ctx, resourceID)
 	if err != nil {
-		return false, fmt.Errorf("resource not found")
+		return false, err
 	}
 	favoriteID, err := s.repo.FindResourceFavorite(ctx, userID, resourceID)
 	if err == nil {

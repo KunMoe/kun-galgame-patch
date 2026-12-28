@@ -106,17 +106,17 @@ func (h *Handler) SiteSearch(ctx context.Context, in *siteSearchInput) (searchPa
 		}
 		return searchPage{response.PageOf(items, total)}, nil
 	case "resource":
-		items, total, appErr := h.searchResourceLane(
+		items, total, err := h.searchResourceLane(
 			ctx, in.Keywords, in.Page, in.Limit,
 			in.Limited(), in.Scope, exclude)
-		if appErr != nil {
-			return searchPage{}, appErr
+		if err != nil {
+			return searchPage{}, err
 		}
 		return searchPage{response.PageOf(items, total)}, nil
 	default:
-		items, total, appErr := h.searchUserLane(ctx, in.Keywords, in.Page, in.Limit)
-		if appErr != nil {
-			return searchPage{}, appErr
+		items, total, err := h.searchUserLane(ctx, in.Keywords, in.Page, in.Limit)
+		if err != nil {
+			return searchPage{}, err
 		}
 		return searchPage{response.PageOf(items, total)}, nil
 	}
@@ -166,11 +166,11 @@ func (h *Handler) SiteSearchEntity(ctx context.Context, in *siteSearchEntityInpu
 		return nil, errors.ErrBadRequest("搜索关键词不能为空")
 	}
 
-	groups, appErr := h.searchEntityLane(
+	groups, err := h.searchEntityLane(
 		ctx, in.Keywords, in.Family, in.Page, in.Limit,
 		in.Limited())
-	if appErr != nil {
-		return nil, appErr
+	if err != nil {
+		return nil, err
 	}
 	return &entityGroups{Groups: groups}, nil
 }

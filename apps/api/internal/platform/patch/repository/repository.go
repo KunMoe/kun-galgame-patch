@@ -87,6 +87,26 @@ func (r *PatchRepository) ExistingPatchIDs(ctx context.Context, ids []int) (map[
 	return out, nil
 }
 
+// Sitemap lists every page and resource a search engine may index, newest first.
+func (r *PatchRepository) Sitemap(ctx context.Context) (pages, resources []model.SitemapEntry, err error) {
+	works, err := r.q.ListSitemapPages(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	files, err := r.q.ListSitemapResources(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	pages, resources = make([]model.SitemapEntry, len(works)), make([]model.SitemapEntry, len(files))
+	for i, row := range works {
+		pages[i] = model.SitemapEntry(row)
+	}
+	for i, row := range files {
+		resources[i] = model.SitemapEntry(row)
+	}
+	return pages, resources, nil
+}
+
 // CreatePatch opens a page with its publisher as the first contributor.
 func (r *PatchRepository) CreatePatch(ctx context.Context, p *model.Patch) error {
 	return r.inTx(ctx, func(q *sqlcgen.Queries) error {

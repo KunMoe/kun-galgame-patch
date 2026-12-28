@@ -211,7 +211,7 @@ components:
           format: int64
           type: integer
         data:
-          description: Null, except on a deleted work
+          description: Null, except on a deleted or a hidden work
         message:
           description: Shown to the reader as is
           type: string
@@ -3530,6 +3530,23 @@ components:
         data:
           oneOf:
             - $ref: "#/components/schemas/SettingBody"
+            - type: "null"
+        message:
+          type: string
+      required:
+        - code
+        - message
+        - data
+      type: object
+    EnvelopeSitemap:
+      properties:
+        code:
+          description: 0 on success
+          format: int64
+          type: integer
+        data:
+          oneOf:
+            - $ref: "#/components/schemas/Sitemap"
             - type: "null"
         message:
           type: string
@@ -7631,6 +7648,32 @@ components:
       required:
         - browsing_history
       type: object
+    Sitemap:
+      properties:
+        galgames:
+          items:
+            $ref: "#/components/schemas/SitemapEntry"
+          type: array
+        resources:
+          items:
+            $ref: "#/components/schemas/SitemapEntry"
+          type: array
+      required:
+        - galgames
+        - resources
+      type: object
+    SitemapEntry:
+      properties:
+        id:
+          format: int64
+          type: integer
+        updated:
+          format: date-time
+          type: string
+      required:
+        - id
+        - updated
+      type: object
     StaffDetailResponse:
       properties:
         aliases:
@@ -8991,6 +9034,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -9020,6 +9064,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -9049,6 +9094,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -9353,6 +9399,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -9382,6 +9429,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -9495,6 +9543,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -9529,6 +9578,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -9597,6 +9647,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -10108,6 +10159,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -10144,6 +10196,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -10503,6 +10556,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -10538,6 +10592,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -10573,6 +10628,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -10608,6 +10664,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -10637,6 +10694,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -10672,6 +10730,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -10700,6 +10759,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -10816,6 +10876,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -10844,6 +10905,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -10879,6 +10941,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -11832,11 +11895,6 @@ paths:
             type: string
         - explode: false
           in: query
-          name: indexed
-          schema:
-            type: boolean
-        - explode: false
-          in: query
           name: library
           schema:
             type: boolean
@@ -11977,6 +12035,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -12037,6 +12096,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -12181,6 +12241,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -12241,6 +12302,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -12333,6 +12395,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -12362,6 +12425,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -12463,6 +12527,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -13367,6 +13432,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -13423,6 +13489,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -13456,6 +13523,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -13525,6 +13593,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -13565,6 +13634,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -13600,6 +13670,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -13629,6 +13700,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -13659,6 +13731,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -13688,6 +13761,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -13717,6 +13791,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -13758,6 +13833,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -13802,6 +13878,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -13830,6 +13907,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -13870,6 +13948,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -13905,6 +13984,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -13968,6 +14048,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -14014,6 +14095,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -14052,6 +14134,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -14103,6 +14186,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -14131,6 +14215,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -14160,6 +14245,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -14188,6 +14274,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -14345,6 +14432,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -14385,6 +14473,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -14421,6 +14510,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -14456,6 +14546,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -14714,6 +14805,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -14744,6 +14836,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -14792,6 +14885,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -15334,6 +15428,25 @@ paths:
       summary: Which optional parts of the site are switched on
       tags:
         - site
+  /sitemap:
+    get:
+      operationId: get-sitemap
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeSitemap"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppError"
+          description: Error
+      summary: List every page and resource a search engine may index
+      tags:
+        - galgame
   /tag-block:
     get:
       operationId: get-tag-block
@@ -15555,6 +15668,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - in: path
@@ -15986,6 +16100,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -16027,6 +16142,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -16079,6 +16195,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -16140,6 +16257,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -16197,6 +16315,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -16224,6 +16343,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - description: Which works the reader has opened; sfw when absent
@@ -16265,6 +16385,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -16293,6 +16414,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       requestBody:
@@ -16327,6 +16449,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
       responses:
@@ -16356,6 +16479,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -16400,6 +16524,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -16444,6 +16569,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -16502,6 +16628,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false
@@ -16563,6 +16690,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 2147483647
             minimum: 1
             type: integer
         - explode: false

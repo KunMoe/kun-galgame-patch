@@ -12,6 +12,7 @@ func (h *Handler) Register(r httpapi.Router) {
 	httpapi.Get(works, "/galgame", "List works with patches, or the whole library", h.GetGalgameList)
 	httpapi.Get(works.Viewer(), "/galgame/calendar", "List a month's releases", h.GetGalgameCalendar)
 	httpapi.Get(works, "/ranking/patch", "Rank pages", h.GetPatchRanking)
+	httpapi.Get(works.Limit("sitemap", 10, time.Minute), "/sitemap", "List every page and resource a search engine may index", h.GetSitemap)
 	httpapi.Get(works, "/moyu/patch/has-patch", "List the VNDB ids that have a patch", h.GetMoyuHasPatch)
 
 	entities := works.Limit("galgame-entity", 120, time.Minute)

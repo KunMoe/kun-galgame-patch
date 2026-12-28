@@ -2,6 +2,8 @@
 import { GALGAME_STAFF_GENDER_MAP } from '~/constants/galgameEntity'
 import { imageServiceUrl } from '~/shared/utils/resolveBannerUrl'
 
+definePageMeta({ validate: isRecordRoute })
+
 defineOptions({ name: 'staff-detail' })
 
 const route = useRoute()
