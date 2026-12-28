@@ -1,3 +1,8 @@
+//go:build ignore
+
+// Parked 2026-12: this one-off has run in production and is written against the
+// GORM layer that is gone. Not built until its owner decides whether it stays.
+
 package main
 
 import "testing"
