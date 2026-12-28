@@ -2,10 +2,15 @@ package common
 
 import (
 	"context"
+	"github.com/jackc/pgx/v5"
 	"io"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,8 +20,8 @@ import (
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const blockQuery = "exclude_tag_trees=12,6&exclude_tag_ids=9"
@@ -55,33 +60,40 @@ func (f *exclusionCatalog) requests(path string) []url.Values {
 	return out
 }
 
-// A dry-run connection renders every statement the handler builds without a
-// database, so CI (which has none) still checks what reaches Postgres.
-func recordingDB(t *testing.T) (*gorm.DB, func() []string) {
+type statement struct {
+	sql  string
+	args []any
+}
+
+// recorder keeps every statement the handlers send.
+type recorder struct {
+	mu    sync.Mutex
+	stmts []statement
+}
+
+func (r *recorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stmts = append(r.stmts, statement{q.SQL, q.Args})
+	return ctx
+}
+
+func (r *recorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func recordingDB(t *testing.T) (*pgxpool.Pool, func() []statement) {
 	t.Helper()
-	db, err := gorm.Open(
-		postgres.New(postgres.Config{DSN: "postgres://u:p@127.0.0.1:1/none", PreferSimpleProtocol: true}),
-		&gorm.Config{DryRun: true, DisableAutomaticPing: true},
-	)
+	cfg := testdb.Open(t).Config().Copy()
+	rec := &recorder{}
+	cfg.ConnConfig.Tracer = rec
+	db, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var (
-		mu    sync.Mutex
-		stmts []string
-	)
-	record := func(tx *gorm.DB) {
-		mu.Lock()
-		defer mu.Unlock()
-		stmts = append(stmts, tx.Dialector.Explain(tx.Statement.SQL.String(), tx.Statement.Vars...))
-	}
-	if err := db.Callback().Query().After("gorm:query").Register("test:record", record); err != nil {
-		t.Fatal(err)
-	}
-	return db, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), stmts...)
+	t.Cleanup(db.Close)
+	return db, func() []statement {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return slices.Clone(rec.stmts)
 	}
 }
 
@@ -93,12 +105,12 @@ func (noComments) SiteFeed(context.Context, string, int, string, commentService.
 func (noComments) AuthorBoard(context.Context, int) []int            { return nil }
 func (noComments) AuthorCounts(context.Context, []int) map[int]int64 { return nil }
 
-func exclusionApp(t *testing.T) (*fiber.App, *exclusionCatalog, func() []string) {
+func exclusionApp(t *testing.T) (*fiber.App, *exclusionCatalog, func() []statement) {
 	t.Helper()
 	cat := &exclusionCatalog{}
 	srv := cat.server(t)
 	db, stmts := recordingDB(t)
-	h := NewHandler(db, galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil, noComments{})
+	h := NewHandler(db, patchRepo.New(db), galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil, noComments{})
 	app := fiber.New()
 	app.Get("/home", h.GetHome)
 	app.Get("/galgame", h.GetGalgameList)
@@ -155,15 +167,15 @@ func TestLocalListsDropTheWorksABlockListCovers(t *testing.T) {
 				t.Fatalf("tag-exclusion requests = %v, want one for trees 6,12 and tag 9", asked)
 			}
 			for column, n := range tc.want {
-				predicate := column + " NOT IN (SELECT unnest('{11,3021}'::int[]))"
 				got := 0
 				for _, s := range stmts() {
-					if strings.Contains(s, predicate) {
+					excludes := slices.ContainsFunc(s.args, func(a any) bool { return reflect.DeepEqual(a, []int{11, 3021}) })
+					if excludes && strings.Contains(s.sql, column+" NOT IN (SELECT unnest($") {
 						got++
 					}
 				}
 				if got != n {
-					t.Errorf("%d statements carry %s, want %d:\n%s", got, predicate, n, strings.Join(stmts(), "\n"))
+					t.Errorf("%d statements exclude works by %s, want %d:\n%v", got, column, n, stmts())
 				}
 			}
 		})
@@ -187,8 +199,8 @@ func TestAReaderWithNoBlocksCostsNothing(t *testing.T) {
 		t.Errorf("tag-exclusion was asked %d times without a block list", len(asked))
 	}
 	for _, s := range stmts() {
-		if strings.Contains(s, "unnest(") {
-			t.Errorf("statement carries an exclusion: %s", s)
+		if strings.Contains(s.sql, "unnest(") {
+			t.Errorf("statement carries an exclusion: %s", s.sql)
 		}
 	}
 }

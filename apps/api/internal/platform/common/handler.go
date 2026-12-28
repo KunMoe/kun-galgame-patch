@@ -2,7 +2,7 @@ package common
 
 import (
 	"context"
-	"fmt"
+	stderrors "errors"
 	"log/slog"
 	"math/rand"
 	"slices"
@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/infrastructure/markdown"
 	"kun-galgame-patch-api/internal/middleware"
 	commentService "kun-galgame-patch-api/internal/platform/comment/service"
@@ -17,7 +18,7 @@ import (
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/galgame/enricher"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
-	patchRepository "kun-galgame-patch-api/internal/platform/patch/repository"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
@@ -26,11 +27,12 @@ import (
 	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/gofiber/fiber/v3"
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 type CommonHandler struct {
-	db        *gorm.DB
+	db        database.Conn
+	patches   *patchRepo.PatchRepository
 	galgame   *galgameClient.Client
 	favorites *favorite.Service
 	users     *userclient.Client
@@ -49,8 +51,8 @@ type CommentSource interface {
 	AuthorCounts(ctx context.Context, userIDs []int) map[int]int64
 }
 
-func NewHandler(db *gorm.DB, galgame *galgameClient.Client, favorites *favorite.Service, users *userclient.Client, art *artifactclient.Client, comments CommentSource) *CommonHandler {
-	return &CommonHandler{db: db, galgame: galgame, favorites: favorites, users: users, art: art, comments: comments}
+func NewHandler(db database.Conn, patches *patchRepo.PatchRepository, galgame *galgameClient.Client, favorites *favorite.Service, users *userclient.Client, art *artifactclient.Client, comments CommentSource) *CommonHandler {
+	return &CommonHandler{db: db, patches: patches, galgame: galgame, favorites: favorites, users: users, art: art, comments: comments}
 }
 
 func (h *CommonHandler) attachResourceUsers(ctx context.Context, rs []patchModel.PatchResource) {
@@ -67,18 +69,6 @@ func (h *CommonHandler) attachResourceUsers(ctx context.Context, rs []patchModel
 			rs[i].User = patchModel.NewPatchUser(b)
 		}
 	}
-}
-
-type patchSummaryFinder struct{ db *gorm.DB }
-
-func (p patchSummaryFinder) LookupPatchesByIDs(ids []int) ([]patchModel.Patch, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	var rows []patchModel.Patch
-	err := p.db.Select("id", "vndb_id").
-		Where("id IN ?", ids).Find(&rows).Error
-	return rows, err
 }
 
 type homeResponse struct {
@@ -111,20 +101,20 @@ func (h *CommonHandler) GetHome(c fiber.Ctx) error {
 		return response.Upstream(c, err, "")
 	}
 
-	var patches []patchModel.Patch
-	var resources []patchModel.PatchResource
-
-	patchQuery := h.db.Model(&patchModel.Patch{}).Order("created DESC, id DESC").
-		Limit(homeGalgameCount * homeGalgameOverfetch)
+	var onHome database.Where
 	if !utils.IncludeEmptyGalgames(c) {
-		patchQuery = patchQuery.Where("resource_count > 0")
+		onHome.And(`patch.resource_count > 0`)
 	}
-	patchQuery = utils.ScopeListablePatches(patchQuery, cl)
-	patchQuery = utils.ScopeExcludedIDs(patchQuery, "patch.id", excluded)
-	patchQuery.Find(&patches)
-	resourceQuery := h.db.Model(&patchModel.PatchResource{}).Where("status = 0").Where(utils.LiveWorkResource("patch_resource")).
-		Order("created DESC, id DESC").Limit(6)
-	utils.ScopeExcludedIDs(resourceQuery, "patch_resource.galgame_id", excluded).Find(&resources)
+	patchRepo.WhereListable(&onHome, cl)
+	patchRepo.WhereNotIn(&onHome, "patch.id", excluded)
+	patches, err := h.patches.QueryPatches(c.Context(), onHome, patchRepo.PatchesNewest, 0, homeGalgameCount*homeGalgameOverfetch)
+	if err != nil {
+		slog.ErrorContext(c.Context(), "home: patches failed", "error", err)
+	}
+	resources, err := h.patches.QueryResources(c.Context(), wherePublicResources(excluded), patchRepo.ResourcesNewest, 0, 6)
+	if err != nil {
+		slog.ErrorContext(c.Context(), "home: resources failed", "error", err)
+	}
 
 	resources = enricher.FilterByGalgameContentLimit(c.Context(), h.galgame, resources, func(r patchModel.PatchResource) int { return r.GalgameID }, cl)
 
@@ -137,7 +127,7 @@ func (h *CommonHandler) GetHome(c fiber.Ctx) error {
 	// keysets on creation time rather than id — the import gives historical
 	// comments fresh ids, so id order is import order.
 	comments := []*commentService.FeedItem{}
-	if page, err := h.comments.SiteFeed(c.Context(), "", homeCommentCount, cl, patchSummaryFinder{db: h.db}); err != nil {
+	if page, err := h.comments.SiteFeed(c.Context(), "", homeCommentCount, cl, h.patches); err != nil {
 		slog.ErrorContext(c.Context(), "home: comment strip failed", "error", err)
 	} else {
 		comments = page.Items
@@ -179,6 +169,15 @@ type commentListRequest struct {
 	Limit     int    `query:"limit" validate:"required,min=1,max=50"`
 }
 
+// wherePublicResources are the resources every list shows.
+func wherePublicResources(excludedWorks []int) database.Where {
+	var w database.Where
+	w.And(`patch_resource.status = 0`)
+	w.And(patchRepo.LiveResource)
+	patchRepo.WhereNotIn(&w, "patch_resource.galgame_id", excludedWorks)
+	return w
+}
+
 func (h *CommonHandler) attachPatchSummaries(ctx context.Context, resources []patchModel.PatchResource) {
 	if len(resources) == 0 {
 		return
@@ -196,7 +195,7 @@ func (h *CommonHandler) attachPatchSummaries(ctx context.Context, resources []pa
 		ids = append(ids, id)
 	}
 
-	summaries := enricher.BuildPatchSummaryMap(ctx, h.galgame, patchSummaryFinder{db: h.db}, ids)
+	summaries := enricher.BuildPatchSummaryMap(ctx, h.galgame, h.patches, ids)
 	for i := range resources {
 		if s, ok := summaries[resources[i].GalgameID]; ok {
 			summary := s
@@ -228,25 +227,13 @@ func (h *CommonHandler) GetGlobalResources(c fiber.Ctx) error {
 		return response.Upstream(c, xerr, "")
 	}
 
-	var resources []patchModel.PatchResource
-	var total int64
-
-	base := h.db.Model(&patchModel.PatchResource{}).Where("status = 0").Where(utils.LiveWorkResource("patch_resource"))
+	w := wherePublicResources(excluded)
 	if m := strings.TrimSpace(req.Model); m != "" {
-		base = base.Where("model_name ILIKE ?", "%"+m+"%")
+		w.And(`patch_resource.model_name ILIKE ?`, "%"+m+"%")
 	}
-	base = utils.ScopeExcludedIDs(base, "patch_resource.galgame_id", excluded)
-	base.Session(&gorm.Session{}).Count(&total)
-
-	sortField := req.SortField
-	if sortField == "like" {
-		sortField = "like_count"
-	}
-
-	err := base.Session(&gorm.Session{}).Order(fmt.Sprintf("patch_resource.%s %s, patch_resource.id DESC", sortField, req.SortOrder)).
-		Offset((req.Page - 1) * req.Limit).Limit(req.Limit).
-		Find(&resources).Error
-
+	// Both halves come from the request's closed vocabularies.
+	order := patchRepo.Order("patch_resource." + req.SortField + " " + req.SortOrder + ", patch_resource.id DESC")
+	resources, total, err := h.patches.PageResources(c.Context(), w, order, (req.Page-1)*req.Limit, req.Limit)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -262,11 +249,11 @@ func (h *CommonHandler) ResourceCards(ctx context.Context, ids []int, cl string)
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	var rows []patchModel.PatchResource
-	if err := h.db.WithContext(ctx).
-		Where("id IN ? AND status <> 2", ids).
-		Where(utils.LiveWorkResource("patch_resource")).
-		Find(&rows).Error; err != nil {
+	var w database.Where
+	w.And(`patch_resource.id = ANY(?::int[]) AND patch_resource.status <> 2`, ids)
+	w.And(patchRepo.LiveResource)
+	rows, err := h.patches.QueryResources(ctx, w, patchRepo.ResourcesNewest, 0, 0)
+	if err != nil {
 		return nil, err
 	}
 	rows = enricher.FilterByGalgameContentLimit(ctx, h.galgame, rows, func(r patchModel.PatchResource) int { return r.GalgameID }, cl)
@@ -280,41 +267,38 @@ func (h *CommonHandler) ResourceCards(ctx context.Context, ids []int, cl string)
 func (h *CommonHandler) GetResourceDetail(c fiber.Ctx) error {
 	cl := utils.ContentLimitForListBrowse(c)
 
-	// GORM's inline condition only binds a primary key when the value is numeric;
-	// a non-numeric string is spliced into the WHERE clause as raw SQL. The page
-	// sends `/resource/${Number(route.params.id)}`, so a bad route reached Postgres
-	// as `column "nan" does not exist (SQLSTATE 42703)`.
 	resourceID, idErr := strconv.Atoi(c.Params("id"))
 	if idErr != nil || resourceID < 1 {
 		return response.Error(c, errors.ErrBadRequest("invalid resource id"))
 	}
-	var resource patchModel.PatchResource
-	if dbErr := h.db.First(&resource, resourceID).Error; dbErr != nil {
-		return response.Error(c, errors.ErrNotFound("resource not found"))
+	found, dbErr := h.patches.GetResource(c.Context(), resourceID)
+	if dbErr != nil && !stderrors.Is(dbErr, pgx.ErrNoRows) {
+		return response.Error(c, errors.ErrInternal(""))
 	}
-	if resource.Status == 2 {
+	if dbErr != nil || found.Status == 2 {
 		return response.Error(c, errors.ErrNotFound("resource not found"))
 	}
 
-	var patch patchModel.Patch
+	resource := *found
 	var patchCard *enricher.GalgameCard
-	if err := h.db.First(&patch, resource.GalgameID).Error; err == nil {
-		patchCard = enricher.EnrichPatch(c.Context(), h.galgame, h.users, &patch, cl)
+	if patch, err := h.patches.GetPatch(c.Context(), resource.GalgameID); err == nil {
+		patchCard = enricher.EnrichPatch(c.Context(), h.galgame, h.users, patch, cl)
 	}
 	if patchCard == nil {
 		return response.Error(c, errors.ErrNotFound("resource not found"))
 	}
 
 	const recTarget = 5
-	var recs []patchModel.PatchResource
-	h.db.Where("galgame_id = ? AND id != ? AND status = 0", resource.GalgameID, resource.ID).
-		Order("download DESC, id DESC").Limit(recTarget).Find(&recs)
+	const mostDownloaded patchRepo.Order = `patch_resource.download DESC, patch_resource.id DESC`
+	var sameGame database.Where
+	sameGame.And(`patch_resource.galgame_id = ? AND patch_resource.id <> ? AND patch_resource.status = 0`, resource.GalgameID, resource.ID)
+	recs, recErr := h.patches.QueryResources(c.Context(), sameGame, mostDownloaded, 0, recTarget)
 
 	if len(recs) < recTarget {
-		var pool []patchModel.PatchResource
-		h.db.Where("id != ? AND galgame_id != ? AND status = 0 AND download > ?",
-			resource.ID, resource.GalgameID, 500).
-			Limit(20).Find(&pool)
+		var popular database.Where
+		popular.And(`patch_resource.galgame_id <> ? AND patch_resource.status = 0 AND patch_resource.download > 500`, resource.GalgameID)
+		pool, err := h.patches.QueryResources(c.Context(), popular, `patch_resource.id`, 0, 20)
+		recErr = stderrors.Join(recErr, err)
 		seen := make(map[int]bool, len(recs))
 		for _, r := range recs {
 			seen[r.ID] = true
@@ -334,6 +318,10 @@ func (h *CommonHandler) GetResourceDetail(c fiber.Ctx) error {
 			}
 			recs = append(recs, extras[:need]...)
 		}
+	}
+
+	if recErr != nil {
+		slog.Warn("resource detail: recommendations failed", "resource_id", resource.ID, "error", recErr)
 	}
 
 	recs = enricher.FilterByGalgameContentLimit(c.Context(), h.galgame, recs, func(r patchModel.PatchResource) int { return r.GalgameID }, cl)
@@ -357,7 +345,7 @@ func (h *CommonHandler) GetResourceDetail(c fiber.Ctx) error {
 	}
 
 	one := []patchModel.PatchResource{resource}
-	if err := patchRepository.New(h.db).MarkAwaitingPassword(one); err != nil {
+	if err := h.patches.MarkAwaitingPassword(c.Context(), one); err != nil {
 		slog.Warn("resource detail: reading normalize failures failed", "resource_id", resource.ID, "error", err)
 	}
 	h.attachResourceUsers(c.Context(), one)
@@ -371,10 +359,10 @@ func (h *CommonHandler) GetResourceDetail(c fiber.Ctx) error {
 		for i := range recs {
 			ids = append(ids, recs[i].ID)
 		}
-		var likedIDs []int
-		h.db.Model(&patchModel.UserPatchResourceLikeRelation{}).
-			Where("user_id = ? AND resource_id IN ?", u.ID, ids).
-			Pluck("resource_id", &likedIDs)
+		likedIDs, err := h.patches.LikedResourceIDs(c.Context(), u.ID, ids)
+		if err != nil {
+			slog.Warn("resource detail: likes failed", "resource_id", resource.ID, "error", err)
+		}
 		likedSet := make(map[int]bool, len(likedIDs))
 		for _, id := range likedIDs {
 			likedSet[id] = true
@@ -384,11 +372,8 @@ func (h *CommonHandler) GetResourceDetail(c fiber.Ctx) error {
 			recs[i].IsLiked = likedSet[recs[i].ID]
 		}
 
-		var resFavCount int64
-		h.db.Model(&patchModel.UserPatchResourceFavoriteRelation{}).
-			Where("user_id = ? AND resource_id = ?", u.ID, resource.ID).
-			Count(&resFavCount)
-		resource.IsFavorite = resFavCount > 0
+		_, err = h.patches.FindResourceFavorite(c.Context(), u.ID, resource.ID)
+		resource.IsFavorite = err == nil
 	}
 
 	return response.OK(c, map[string]any{
@@ -410,17 +395,32 @@ type rankingUser struct {
 	CommentCount    int64                 `json:"comment_count"`
 }
 
+type userRank struct {
+	ID            int
+	Moemoepoint   int
+	PatchCount    int64
+	ResourceCount int64
+}
+
+// rankUsers takes orderBy as written. With ids it fills in those rows instead,
+// for an order SQL cannot see.
+func rankUsers(ctx context.Context, db database.Conn, orderBy string, ids []int, limit int) ([]userRank, error) {
+	var w database.Where
+	if ids != nil {
+		w.And(`u.id = ANY(?::int[])`, ids)
+	}
+	sql := `SELECT u.id, u.moemoepoint,
+		(SELECT count(*) FROM patch p WHERE p.user_id = u.id AND p.catalog_deleted_at IS NULL) AS patch_count,
+		(SELECT count(*) FROM patch_resource r WHERE r.user_id = u.id AND NOT EXISTS (
+			SELECT 1 FROM patch d WHERE d.id = r.galgame_id AND d.catalog_deleted_at IS NOT NULL)) AS resource_count
+		FROM "user" u` + w.SQL() + ` ORDER BY ` + orderBy + w.Bind(` LIMIT ?`, limit)
+	return database.Rows[userRank](ctx, db, sql, w.Args()...)
+}
+
 func (h *CommonHandler) GetUserRanking(c fiber.Ctx) error {
 	sortBy := c.Query("sort_by", c.Query("sortBy", "moemoepoint"))
 
 	const limit = 60
-	type row struct {
-		ID            int   `gorm:"column:id"`
-		Moemoepoint   int   `gorm:"column:moemoepoint"`
-		PatchCount    int64 `gorm:"column:patch_count"`
-		ResourceCount int64 `gorm:"column:resource_count"`
-	}
-
 	orderBy := "u.moemoepoint DESC, u.id DESC"
 	switch sortBy {
 	case "patch", "patch_count":
@@ -439,18 +439,8 @@ func (h *CommonHandler) GetUserRanking(c fiber.Ctx) error {
 		}
 	}
 
-	q := h.db.Table(`"user" u`).
-		Select(`u.id, u.moemoepoint,
-			COALESCE((SELECT COUNT(*) FROM patch p WHERE p.user_id = u.id AND ` + utils.LiveWorkPage("p") + `), 0) AS patch_count,
-			COALESCE((SELECT COUNT(*) FROM patch_resource pr WHERE pr.user_id = u.id AND ` + utils.LiveWorkResource("pr") + `), 0) AS resource_count`)
-	if board != nil {
-		q = q.Where("u.id IN ?", board)
-	} else {
-		q = q.Order(orderBy).Limit(limit)
-	}
-
-	var rows []row
-	if err := q.Find(&rows).Error; err != nil {
+	rows, err := rankUsers(c.Context(), h.db, orderBy, board, limit)
+	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
 	if board != nil {
@@ -458,7 +448,7 @@ func (h *CommonHandler) GetUserRanking(c fiber.Ctx) error {
 		for i, id := range board {
 			rank[id] = i
 		}
-		slices.SortFunc(rows, func(a, b row) int { return rank[a.ID] - rank[b.ID] })
+		slices.SortFunc(rows, func(a, b userRank) int { return rank[a.ID] - rank[b.ID] })
 	}
 
 	uids := make([]int, 0, len(rows))
@@ -518,17 +508,14 @@ func (h *CommonHandler) GetPatchRanking(c fiber.Ctx) error {
 		column = "resource_count"
 	}
 
-	var patches []patchModel.Patch
-	q := h.db.Model(&patchModel.Patch{}).Where("status = 0")
+	var w database.Where
+	w.And(`patch.status = 0`)
 	if !utils.IncludeEmptyGalgames(c) {
-		q = q.Where("resource_count > 0")
+		w.And(`patch.resource_count > 0`)
 	}
-	q = utils.ScopeListablePatches(q, cl)
-	q = utils.ScopeExcludedIDs(q, "patch.id", excluded)
-	err := q.
-		Order(fmt.Sprintf("%s DESC, id DESC", column)).
-		Limit(60).
-		Find(&patches).Error
+	patchRepo.WhereListable(&w, cl)
+	patchRepo.WhereNotIn(&w, "patch.id", excluded)
+	patches, err := h.patches.QueryPatches(c.Context(), w, patchRepo.Order("patch."+column+" DESC, patch.id DESC"), 0, 60)
 	if err != nil {
 		return response.Error(c, errors.ErrInternal(""))
 	}
@@ -536,14 +523,11 @@ func (h *CommonHandler) GetPatchRanking(c fiber.Ctx) error {
 }
 
 func (h *CommonHandler) GetMoyuHasPatch(c fiber.Ctx) error {
-	var vndbIDs []string
-	h.db.Model(&patchModel.Patch{}).
-		Joins("JOIN patch_resource ON patch_resource.galgame_id = patch.id").
-		Where("patch.vndb_id IS NOT NULL").
-		Where(utils.LiveWorkPage("patch")).
-		Distinct("patch.vndb_id").
-		Pluck("patch.vndb_id", &vndbIDs)
-
+	vndbIDs, err := database.Column[string](c.Context(), h.db, `SELECT DISTINCT p.vndb_id FROM patch p
+		JOIN patch_resource r ON r.galgame_id = p.id WHERE p.catalog_deleted_at IS NULL`)
+	if err != nil {
+		return response.Error(c, errors.ErrInternal(""))
+	}
 	return response.OK(c, vndbIDs)
 }
 
@@ -558,19 +542,6 @@ func calendarContentLimits(cl string) []string {
 	}
 }
 
-func (h *CommonHandler) calendarPatchRows(ids []int) map[int]patchModel.Patch {
-	rows := make(map[int]patchModel.Patch, len(ids))
-	if len(ids) == 0 {
-		return rows
-	}
-	var patches []patchModel.Patch
-	h.db.Where("id IN ?", ids).Find(&patches)
-	for _, p := range patches {
-		rows[p.ID] = p
-	}
-	return rows
-}
-
 func (h *CommonHandler) enrichCalendarItems(c fiber.Ctx, briefs []galgameClient.GalgameBrief) []enricher.CalendarCard {
 	ids := make([]int, 0, len(briefs))
 	for i := range briefs {
@@ -578,7 +549,7 @@ func (h *CommonHandler) enrichCalendarItems(c fiber.Ctx, briefs []galgameClient.
 			ids = append(ids, briefs[i].ID)
 		}
 	}
-	cards := enricher.EnrichCalendarBriefs(briefs, h.calendarPatchRows(ids))
+	cards := enricher.EnrichCalendarBriefs(briefs, h.localPatchMap(c.Context(), ids))
 
 	if uid := middleware.GetUserID(c); uid > 0 {
 		fav := h.calendarFavoriteSet(c, uid, ids)
