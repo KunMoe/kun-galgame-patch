@@ -1,12 +1,13 @@
-package cron
+// Package imageref keeps the images this site refers to alive: the image
+// service collects one that nothing has claimed for a while.
+package imageref
 
 import (
 	"context"
 	"fmt"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/pkg/imageclient"
-
-	"gorm.io/gorm"
 )
 
 const referencePingBatch = 1000
@@ -31,8 +32,8 @@ type CommentImages interface {
 	CollectImageHashes(ctx context.Context) ([]string, error)
 }
 
-func RunReferencePing(ctx context.Context, db *gorm.DB, img *imageclient.Client, comments CommentImages) (updated, notFound int, err error) {
-	hashes, err := collectReferencedHashes(db)
+func Ping(ctx context.Context, db database.Conn, img *imageclient.Client, comments CommentImages) (updated, notFound int, err error) {
+	hashes, err := collectReferencedHashes(ctx, db)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -65,7 +66,7 @@ func RunReferencePing(ctx context.Context, db *gorm.DB, img *imageclient.Client,
 	return updated, notFound, nil
 }
 
-func collectReferencedHashes(db *gorm.DB) ([]string, error) {
+func collectReferencedHashes(ctx context.Context, db database.Conn) ([]string, error) {
 	set := map[string]struct{}{}
 	add := func(h string) {
 		if len(h) == 64 {
@@ -73,22 +74,19 @@ func collectReferencedHashes(db *gorm.DB) ([]string, error) {
 		}
 	}
 
-	var bannerHashes []string
-	if err := db.Table("doc").
-		Where("banner_image_hash ~ '^[0-9a-f]{64}$'").
-		Pluck("banner_image_hash", &bannerHashes).Error; err != nil {
+	banners, err := database.Column[string](ctx, db, `SELECT banner_image_hash FROM doc WHERE banner_image_hash <> ''`)
+	if err != nil {
 		return nil, err
 	}
-	for _, h := range bannerHashes {
+	for _, h := range banners {
 		add(h)
 	}
 
 	for _, q := range ContentTokenColumns {
-		var hs []string
-		sql := "SELECT DISTINCT (regexp_matches(" + q.Col +
-			", '/image/([0-9a-f]{64})', 'g'))[1] AS h FROM " + q.Table +
-			" WHERE " + q.Col + " LIKE '%/image/%'"
-		if err := db.Raw(sql).Scan(&hs).Error; err != nil {
+		hs, err := database.Column[string](ctx, db, "SELECT DISTINCT (regexp_matches("+q.Col+
+			", '/image/([0-9a-f]{64})', 'g'))[1] AS h FROM "+q.Table+
+			" WHERE "+q.Col+" LIKE '%/image/%'")
+		if err != nil {
 			return nil, err
 		}
 		for _, h := range hs {

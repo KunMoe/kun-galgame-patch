@@ -1,25 +1,28 @@
-package cron
+package catalogsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
-	authModel "kun-galgame-patch-api/internal/platform/auth/model"
+	"kun-galgame-patch-api/internal/infrastructure/cronstate"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/catalogsync/sqlcgen"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
-	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
-	userModel "kun-galgame-patch-api/internal/platform/user/model"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/catalogv2"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
 	// Catalog and retired wiki feeds have unrelated ID spaces; reusing
 	// wiki_msg_sync skips or replays events silently.
 	claimSyncCronName = "catalog_claim_sync"
-	claimSyncSchedule = "*/10 * * * *"
+	ClaimSchedule     = "*/10 * * * *"
 	claimSyncBatch    = 100
 	claimSyncMaxPages = 50
 	// Read without site= the feed answers every tenant, whose product_work_id
@@ -30,15 +33,16 @@ const (
 
 func RunClaimEventSync(
 	ctx context.Context,
-	db *gorm.DB,
+	pool *pgxpool.Pool,
 	catalog *catalogv2.Client,
 	galgame *galgameClient.Client,
 ) (int, int64, error) {
-	if db == nil || catalog == nil || !catalog.Configured() {
+	if pool == nil || catalog == nil || !catalog.Configured() {
 		return 0, 0, fmt.Errorf("claim event sync: missing db or catalog client")
 	}
 
-	cursor, seeded, err := readClaimCursor(db)
+	state := cronstate.NewWatermark(pool, claimSyncCronName)
+	cursor, seeded, err := state.Load(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -47,7 +51,7 @@ func RunClaimEventSync(
 		if herr != nil {
 			return 0, 0, fmt.Errorf("seek claim feed head: %w", herr)
 		}
-		if werr := writeClaimCursor(db, head); werr != nil {
+		if werr := state.Save(ctx, head); werr != nil {
 			return 0, 0, werr
 		}
 		slog.Info("catalog claim 同步已初始化游标 (不回填历史)", "head", head)
@@ -63,11 +67,11 @@ func RunClaimEventSync(
 		for i := range feed {
 			ev := &feed[i]
 			next := ev.ID
-			txErr := db.Transaction(func(tx *gorm.DB) error {
+			txErr := database.InTx(ctx, pool, func(tx pgx.Tx) error {
 				if err := applyClaimEvent(ctx, tx, galgame, ev); err != nil {
 					return err
 				}
-				return writeClaimCursorTx(tx, next)
+				return cronstate.NewWatermark(tx, claimSyncCronName).Save(ctx, next)
 			})
 			if txErr != nil {
 				return applied, cursor, txErr
@@ -138,7 +142,7 @@ func transitionEffect(ev *catalogv2.ClaimEvent) claimEffect {
 
 func applyClaimEvent(
 	ctx context.Context,
-	tx *gorm.DB,
+	tx pgx.Tx,
 	galgame *galgameClient.Client,
 	ev *catalogv2.ClaimEvent,
 ) error {
@@ -161,15 +165,14 @@ func applyClaimEvent(
 		return nil
 	}
 
-	res := tx.Exec(`
-		INSERT INTO claim_event_processed(event_id, work_id, to_state, actor_uid)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(event_id) DO NOTHING
-	`, ev.ID, ev.WorkID, ev.ToState, ev.ActorUID)
-	if res.Error != nil {
-		return fmt.Errorf("idempotency insert: %w", res.Error)
+	q := sqlcgen.New(tx)
+	recorded, err := q.RecordClaimEvent(ctx, sqlcgen.RecordClaimEventParams{
+		EventID: ev.ID, WorkID: ev.WorkID, ToState: ev.ToState, ActorUID: int(ev.ActorUID),
+	})
+	if err != nil {
+		return fmt.Errorf("idempotency insert: %w", err)
 	}
-	if res.RowsAffected == 0 {
+	if recorded == 0 {
 		return nil
 	}
 	if effect == claimEffectRememberSubmitter {
@@ -177,8 +180,8 @@ func applyClaimEvent(
 	}
 
 	gid := int(ev.WorkID)
-	recipient, err := submitterOf(tx, ev.WorkID)
-	if err != nil {
+	recipient, err := q.GetSubmitter(ctx, sqlcgen.GetSubmitterParams{WorkID: ev.WorkID, ToState: catalogv2.ClaimStatePending})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("look up submitter (work=%d): %w", ev.WorkID, err)
 	}
 	if recipient <= 0 {
@@ -187,8 +190,7 @@ func applyClaimEvent(
 		return nil
 	}
 
-	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).
-		Create(&authModel.User{ID: recipient}).Error; err != nil {
+	if err := patchRepo.EnsureUser(ctx, tx, recipient); err != nil {
 		return fmt.Errorf("ensure recipient user anchor (uid=%d): %w", recipient, err)
 	}
 
@@ -204,39 +206,28 @@ func applyClaimEvent(
 		// feed and an event does not say which site the submission came from, so
 		// paying here too paid all 27 approvals from 2026-08-04 to 2026-09-18
 		// twice. The forum sends no notice, so this one stays.
-		return writeClaimNotification(tx, recipient, gid,
+		return writeClaimNotification(ctx, tx, recipient, gid,
 			fmt.Sprintf("您提交的《%s》已通过审核", name))
 	case claimEffectDeclined:
 		text := fmt.Sprintf("您提交的《%s》未通过审核", name)
 		if reason != "" {
 			text += "：" + reason
 		}
-		return writeClaimNotification(tx, recipient, gid, text)
+		return writeClaimNotification(ctx, tx, recipient, gid, text)
 	case claimEffectBanned:
-		if err := tx.Model(&patchModel.Patch{}).Where("id = ?", gid).
-			Update("published", false).Error; err != nil {
+		if err := patchRepo.Unpublish(ctx, tx, gid); err != nil {
 			return fmt.Errorf("unpublish banned patch: %w", err)
 		}
 		text := fmt.Sprintf("您的作品《%s》已被封禁", name)
 		if reason != "" {
 			text += "：" + reason
 		}
-		return writeClaimNotification(tx, recipient, gid, text)
+		return writeClaimNotification(ctx, tx, recipient, gid, text)
 	case claimEffectUnbanned:
-		return writeClaimNotification(tx, recipient, gid,
+		return writeClaimNotification(ctx, tx, recipient, gid,
 			fmt.Sprintf("您的作品《%s》已解除封禁", name))
 	}
 	return nil
-}
-
-func submitterOf(tx *gorm.DB, workID int64) (int, error) {
-	var uid int
-	err := tx.Raw(`
-		SELECT actor_uid FROM claim_event_processed
-		WHERE work_id = ? AND to_state = ?
-		ORDER BY event_id DESC LIMIT 1
-	`, workID, catalogv2.ClaimStatePending).Scan(&uid).Error
-	return uid, err
 }
 
 func claimWorkName(ctx context.Context, galgame *galgameClient.Client, gid int) string {
@@ -260,37 +251,8 @@ func claimWorkName(ctx context.Context, galgame *galgameClient.Client, gid int) 
 	return fmt.Sprintf("#%d", gid)
 }
 
-func writeClaimNotification(tx *gorm.DB, recipient, gid int, text string) error {
-	return tx.Create(&userModel.UserMessage{
-		Type:        "system",
-		Content:     text,
-		Status:      0,
-		Link:        fmt.Sprintf("/galgame/%d", gid),
-		SenderID:    nil,
-		RecipientID: &recipient,
-	}).Error
-}
-
-func readClaimCursor(db *gorm.DB) (cursor int64, seeded bool, err error) {
-	var rows []int64
-	if err := db.Raw(
-		`SELECT last_id FROM cron_state WHERE name = ?`, claimSyncCronName,
-	).Scan(&rows).Error; err != nil {
-		return 0, false, fmt.Errorf("read claim cron cursor: %w", err)
-	}
-	if len(rows) == 0 {
-		return 0, false, nil
-	}
-	return rows[0], true, nil
-}
-
-func writeClaimCursor(db *gorm.DB, id int64) error { return writeClaimCursorTx(db, id) }
-
-func writeClaimCursorTx(tx *gorm.DB, id int64) error {
-	return tx.Exec(`
-		INSERT INTO cron_state(name, last_id, updated_at)
-		VALUES (?, ?, NOW())
-		ON CONFLICT(name) DO UPDATE
-		SET last_id = EXCLUDED.last_id, updated_at = EXCLUDED.updated_at
-	`, claimSyncCronName, id).Error
+func writeClaimNotification(ctx context.Context, tx pgx.Tx, recipient, gid int, text string) error {
+	return messageRepo.New(tx).Create(ctx, messageRepo.Notice{
+		Type: "system", Content: text, Link: fmt.Sprintf("/galgame/%d", gid), RecipientID: recipient,
+	})
 }

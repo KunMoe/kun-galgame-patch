@@ -1,13 +1,14 @@
-package cron
+package catalogsync
 
 import (
 	"context"
 	"fmt"
 
+	"kun-galgame-patch-api/internal/infrastructure/cronstate"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/catalogsync/sqlcgen"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/catalogv2"
-
-	"gorm.io/gorm"
 )
 
 const (
@@ -20,7 +21,7 @@ const (
 	mirrorSyncCronName = "catalog_display_mirror_v2"
 	// Staggered off the claim sync's */10 so the two do not queue behind each
 	// other on the same catalog origin.
-	mirrorSyncSchedule = "3-59/10 * * * *"
+	MirrorSchedule     = "3-59/10 * * * *"
 	mirrorSyncPageSize = catalogv2.ChangesMaxLimit
 	// The first drain walks catalog's whole galgame population — ~63k works,
 	// not the ~10k moyu carries — because an empty cursor is how the feed
@@ -41,7 +42,7 @@ const (
 // catalog deleted, and lifts the stamp when the work is restored (051).
 func RunCatalogMirrorSync(
 	ctx context.Context,
-	db *gorm.DB,
+	db database.Conn,
 	catalog *catalogv2.Client,
 	galgame *galgameClient.Client,
 ) (updated int, caughtUp bool, err error) {
@@ -49,7 +50,8 @@ func RunCatalogMirrorSync(
 		return 0, false, fmt.Errorf("catalog mirror sync: missing db, catalog client or galgame client")
 	}
 
-	cursor, err := readMirrorCursor(db)
+	state := cronstate.NewCursor(db, mirrorSyncCronName)
+	cursor, err := state.Load(ctx)
 	if err != nil {
 		return 0, false, err
 	}
@@ -73,7 +75,7 @@ func RunCatalogMirrorSync(
 		if aerr != nil {
 			return updated, false, aerr
 		}
-		n, aerr = clearRestoredPages(db, live)
+		n, aerr = clearRestoredPages(ctx, db, live)
 		updated += n
 		if aerr != nil {
 			return updated, false, aerr
@@ -91,7 +93,7 @@ func RunCatalogMirrorSync(
 			break
 		}
 		cursor = feed.NextCursor
-		if werr := writeMirrorCursor(db, cursor); werr != nil {
+		if werr := state.Save(ctx, cursor); werr != nil {
 			return updated, false, werr
 		}
 	}
@@ -109,13 +111,9 @@ func RunCatalogMirrorSync(
 // publish, an import, an undone merge — starts NULL, and the feed never hands
 // that id over again. On 2026-10-25 three stubs created minutes after a full
 // drain sat NULL with nothing left to fill them.
-func fillUnmirroredPages(ctx context.Context, db *gorm.DB, galgame *galgameClient.Client) (int, error) {
-	var ids []int64
-	if err := db.Raw(`
-		SELECT id FROM patch
-		WHERE content_limit IS NULL AND catalog_deleted_at IS NULL
-		ORDER BY created DESC LIMIT ?`, mirrorFillMax,
-	).Scan(&ids).Error; err != nil {
+func fillUnmirroredPages(ctx context.Context, db database.Conn, galgame *galgameClient.Client) (int, error) {
+	ids, err := sqlcgen.New(db).ListUnmirroredPages(ctx, mirrorFillMax)
+	if err != nil {
 		return 0, fmt.Errorf("list unmirrored pages: %w", err)
 	}
 	filled := 0
@@ -131,7 +129,7 @@ func fillUnmirroredPages(ctx context.Context, db *gorm.DB, galgame *galgameClien
 
 func applyDisplayVerdicts(
 	ctx context.Context,
-	db *gorm.DB,
+	db database.Conn,
 	galgame *galgameClient.Client,
 	ids []int64,
 ) (int, error) {
@@ -151,41 +149,11 @@ func applyDisplayVerdicts(
 	}
 	updated := 0
 	for limit, gids := range byLimit {
-		// Raw SQL, not db.Model(&Patch{}).UpdateColumn: Patch.ContentLimit is
-		// read-only (`->`), so GORM dropped the only assignment and skipped the
-		// statement with RowsAffected 0 and no error. Every verdict from
-		// 2026-09-08 to 2026-10-25 was discarded that way while ticks logged
-		// updated=0.
-		res := db.Exec(
-			`UPDATE patch SET content_limit = ? WHERE id IN ? AND content_limit IS DISTINCT FROM ?`,
-			limit, gids, limit,
-		)
-		if res.Error != nil {
-			return updated, fmt.Errorf("write content_limit=%s: %w", limit, res.Error)
+		n, err := sqlcgen.New(db).SetContentLimit(ctx, sqlcgen.SetContentLimitParams{ContentLimit: limit, Ids: gids})
+		if err != nil {
+			return updated, fmt.Errorf("write content_limit=%s: %w", limit, err)
 		}
-		updated += int(res.RowsAffected)
+		updated += int(n)
 	}
 	return updated, nil
-}
-
-func readMirrorCursor(db *gorm.DB) (string, error) {
-	var rows []string
-	if err := db.Raw(
-		`SELECT COALESCE(last_cursor, '') FROM cron_state WHERE name = ?`, mirrorSyncCronName,
-	).Scan(&rows).Error; err != nil {
-		return "", fmt.Errorf("read mirror cursor: %w", err)
-	}
-	if len(rows) == 0 {
-		return "", nil
-	}
-	return rows[0], nil
-}
-
-func writeMirrorCursor(db *gorm.DB, cursor string) error {
-	return db.Exec(`
-		INSERT INTO cron_state(name, last_id, last_cursor, updated_at)
-		VALUES (?, 0, ?, NOW())
-		ON CONFLICT(name) DO UPDATE
-		SET last_cursor = EXCLUDED.last_cursor, updated_at = EXCLUDED.updated_at
-	`, mirrorSyncCronName, cursor).Error
 }

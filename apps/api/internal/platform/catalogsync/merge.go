@@ -1,16 +1,19 @@
-package cron
+package catalogsync
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 
+	"kun-galgame-patch-api/internal/infrastructure/cronstate"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/catalogsync/sqlcgen"
 	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
 	"kun-galgame-patch-api/pkg/catalogv2"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -21,7 +24,7 @@ const (
 	mergeSyncCronName = "catalog_merge_sync"
 	// Staggered off the claim sync's */10 and the mirror's 3-59/10 so the three
 	// do not queue behind each other on the same catalog origin.
-	mergeSyncSchedule = "7-59/10 * * * *"
+	MergeSchedule     = "7-59/10 * * * *"
 	mergeSyncPageSize = catalogv2.RedirectsMaxLimit
 	// An empty cursor starts at the beginning of catalog's whole merge history
 	// -- 4,473 work redirects when this shipped -- and unlike the claim feed
@@ -89,15 +92,16 @@ func (r MergeSyncReport) Applied() int { return r.Folded + r.Renumbered + r.Ledg
 // the report says what a real run would do.
 func RunCatalogMergeSync(
 	ctx context.Context,
-	db *gorm.DB,
+	pool *pgxpool.Pool,
 	catalog *catalogv2.Client,
 	apply bool,
 ) (report MergeSyncReport, caughtUp bool, err error) {
-	if db == nil || catalog == nil || !catalog.Configured() {
+	if pool == nil || catalog == nil || !catalog.Configured() {
 		return report, false, fmt.Errorf("catalog merge sync: missing db or catalog client")
 	}
 
-	cursor, err := readMergeCursor(db)
+	state := cronstate.NewCursor(pool, mergeSyncCronName)
+	cursor, err := state.Load(ctx)
 	if err != nil {
 		return report, false, err
 	}
@@ -107,7 +111,7 @@ func RunCatalogMergeSync(
 		if ferr != nil {
 			return report, false, fmt.Errorf("fetch redirects feed: %w", ferr)
 		}
-		if aerr := applyRedirects(db, feed.Items, apply, &report, vndbLookup(ctx, catalog)); aerr != nil {
+		if aerr := applyRedirects(ctx, pool, feed.Items, apply, &report, vndbLookup(ctx, catalog)); aerr != nil {
 			return report, false, aerr
 		}
 		// A short page carries no next cursor, so the watermark stays at the
@@ -121,7 +125,7 @@ func RunCatalogMergeSync(
 		if !apply {
 			continue
 		}
-		if werr := writeMergeCursor(db, cursor); werr != nil {
+		if werr := state.Save(ctx, cursor); werr != nil {
 			return report, false, werr
 		}
 	}
@@ -129,7 +133,8 @@ func RunCatalogMergeSync(
 }
 
 func applyRedirects(
-	db *gorm.DB,
+	ctx context.Context,
+	pool *pgxpool.Pool,
 	items []catalogv2.Redirect,
 	apply bool,
 	report *MergeSyncReport,
@@ -145,11 +150,11 @@ func applyRedirects(
 	// Most of the backlog is about works this site never carried, so both the
 	// page and the ledger are settled for the whole batch in one query each,
 	// rather than opening a transaction per redirect to find nothing to do.
-	pages, err := existingPages(db, ids)
+	pages, err := existingPages(ctx, pool, ids)
 	if err != nil {
 		return err
 	}
-	ledger, err := mergeLedger(db, ids)
+	ledger, err := mergeLedger(ctx, pool, ids)
 	if err != nil {
 		return err
 	}
@@ -161,7 +166,7 @@ func applyRedirects(
 				continue
 			}
 			report.Scanned++
-			if err := revokeRedirect(db, oldID, ledger, pages, apply, report, vndbOf); err != nil {
+			if err := revokeRedirect(ctx, pool, oldID, ledger, pages, apply, report, vndbOf); err != nil {
 				return err
 			}
 			continue
@@ -187,8 +192,8 @@ func applyRedirects(
 			report.Ledger++
 		}
 		if apply {
-			if terr := db.Transaction(func(tx *gorm.DB) error {
-				return applyRedirect(tx, action, oldID, newID)
+			if terr := database.InTx(ctx, pool, func(tx pgx.Tx) error {
+				return applyRedirect(ctx, tx, action, oldID, newID)
 			}); terr != nil {
 				return fmt.Errorf("apply merge %d -> %d: %w", oldID, newID, terr)
 			}
@@ -207,7 +212,8 @@ func applyRedirects(
 // merge moved goes back by the record it left (052). A merge applied before the
 // records existed can only lose its redirect.
 func revokeRedirect(
-	db *gorm.DB,
+	ctx context.Context,
+	pool *pgxpool.Pool,
 	oldID int,
 	ledger map[int]int,
 	pages map[int]bool,
@@ -230,7 +236,7 @@ func revokeRedirect(
 	// while the merge stood (A's merge into B re-points X→A at B) left a record
 	// of its own that moved nothing, and the record that moved X's rows is an
 	// older one.
-	recs, err := patchMerge.OpenRecords(db, oldID)
+	recs, err := patchMerge.OpenRecords(ctx, pool, oldID)
 	if err != nil {
 		return err
 	}
@@ -248,29 +254,25 @@ func revokeRedirect(
 		err    error
 	}
 	var outcomes []outcome
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(
-			`DELETE FROM patch_redirect WHERE scope = 'merge' AND old_id = ?`, oldID,
-		).Error; err != nil {
+	if err := database.InTx(ctx, pool, func(tx pgx.Tx) error {
+		if err := sqlcgen.New(tx).DeleteMergeRedirect(ctx, oldID); err != nil {
 			return err
 		}
-		for i, rec := range recs {
+		for _, rec := range recs {
 			// One undo that cannot finish must not hold back every merge and
 			// undo queued behind it: the drain would stop on this row on every
 			// tick.
-			sp := fmt.Sprintf("merge_undo_%d", i)
-			if err := tx.SavePoint(sp).Error; err != nil {
+			var report *patchMerge.UndoReport
+			uerr := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
+				var err error
+				report, err = patchMerge.Undo(ctx, savepoint, &rec, vndb[rec.ID])
 				return err
-			}
-			report, uerr := patchMerge.Undo(tx, &rec, vndb[rec.ID])
+			})
 			if uerr != nil {
-				if err := tx.RollbackTo(sp).Error; err != nil {
-					return err
-				}
 				if errors.Is(uerr, patchMerge.ErrAlreadyUndone) {
 					continue
 				}
-				if err := patchMerge.MarkFailed(tx, rec.ID, uerr); err != nil {
+				if err := patchMerge.MarkFailed(ctx, tx, rec.ID, uerr); err != nil {
 					return err
 				}
 			}
@@ -299,7 +301,7 @@ func revokeRedirect(
 				"old_id", oldID, "survivor", o.rec.NewID, "record_id", o.rec.ID)
 		}
 	}
-	now, err := existingPages(db, []int{oldID, survivor})
+	now, err := existingPages(ctx, pool, []int{oldID, survivor})
 	if err != nil {
 		return err
 	}
@@ -313,67 +315,54 @@ var recordAction = map[redirectAction]patchMerge.Action{
 	redirectLedger:   patchMerge.ActionLedger,
 }
 
-func applyRedirect(tx *gorm.DB, action redirectAction, oldID, newID int) error {
-	recordID, err := patchMerge.Begin(tx, recordAction[action], oldID, newID)
+func applyRedirect(ctx context.Context, tx pgx.Tx, action redirectAction, oldID, newID int) error {
+	recordID, err := patchMerge.Begin(ctx, tx, recordAction[action], oldID, newID)
 	if err != nil {
 		return err
 	}
+	q := sqlcgen.New(tx)
 	switch action {
 	case redirectRenumber:
-		// The children follow on their own -- migration 037 made every foreign
-		// key ON UPDATE CASCADE. No table lock here: the renumber needed one
+		// No table lock here: the renumber needed one
 		// because it held 10,957 rows for minutes against live view counters,
 		// and taking ACCESS EXCLUSIVE every ten minutes for one row would stall
 		// the site instead.
-		if err := tx.Exec(`UPDATE patch SET id = ? WHERE id = ?`, newID, oldID).Error; err != nil {
+		if err := q.RenumberPage(ctx, sqlcgen.RenumberPageParams{OldID: oldID, NewID: newID}); err != nil {
 			return fmt.Errorf("renumber page: %w", err)
 		}
 	case redirectFold:
-		if err := patchMerge.Fold(tx, oldID, newID); err != nil {
+		if err := patchMerge.Fold(ctx, tx, oldID, newID); err != nil {
 			return fmt.Errorf("fold page: %w", err)
 		}
-		if err := patchMerge.Recount(tx, newID); err != nil {
+		if err := patchMerge.Recount(ctx, tx, newID); err != nil {
 			return fmt.Errorf("recount: %w", err)
 		}
 	}
 
-	if err := patchMerge.Finish(tx, recordID, newID); err != nil {
+	if err := patchMerge.Finish(ctx, tx, recordID, newID); err != nil {
 		return err
 	}
 	if action != redirectLedger {
 		// The page trigger ignores a change of id, so neither number would be
 		// presented again until the daily reconcile.
 		for _, id := range []int{oldID, newID} {
-			if err := tx.Exec(`SELECT anchor_presentation_enqueue(1::smallint, ?)`, strconv.Itoa(id)).Error; err != nil {
-				return fmt.Errorf("enqueue presentation %d: %w", id, err)
+			if err := patchMerge.EnqueuePresentation(ctx, tx, id); err != nil {
+				return err
 			}
 		}
 	}
 
-	// Catalog flattens its own chains in place and without touching merged_at,
-	// so A -> B never surfaces again after B -> C is merged. A copy that does
-	// not flatten at the same moment keeps pointing /galgame/A at a page that
-	// stopped existing one merge ago. Both scopes move: a legacy row names the
-	// page that took over a pre-037 number, and that page has just moved too.
-	if err := tx.Exec(
-		`UPDATE patch_redirect SET new_id = ? WHERE new_id = ?`, newID, oldID,
-	).Error; err != nil {
+	if err := q.FlattenRedirects(ctx, sqlcgen.FlattenRedirectsParams{OldID: oldID, NewID: newID}); err != nil {
 		return fmt.Errorf("flatten ledger: %w", err)
 	}
-	return tx.Exec(`
-		INSERT INTO patch_redirect(old_id, new_id, scope) VALUES (?, ?, 'merge')
-		ON CONFLICT(scope, old_id) DO UPDATE SET new_id = EXCLUDED.new_id
-	`, oldID, newID).Error
+	return q.PutMergeRedirect(ctx, sqlcgen.PutMergeRedirectParams{OldID: oldID, NewID: newID})
 }
 
 // mergeLedger is the merge rows already recorded for these ids, so a redirect
 // whose row is already right is not rewritten and not counted as work done.
-func mergeLedger(db *gorm.DB, ids []int) (map[int]int, error) {
-	type row struct{ OldID, NewID int }
-	var rows []row
-	if err := db.Raw(
-		`SELECT old_id, new_id FROM patch_redirect WHERE scope = 'merge' AND old_id IN ?`, ids,
-	).Scan(&rows).Error; err != nil {
+func mergeLedger(ctx context.Context, db database.Conn, ids []int) (map[int]int, error) {
+	rows, err := sqlcgen.New(db).ListMergeRedirects(ctx, ids)
+	if err != nil {
 		return nil, fmt.Errorf("look up merge ledger: %w", err)
 	}
 	out := make(map[int]int, len(rows))
@@ -383,9 +372,9 @@ func mergeLedger(db *gorm.DB, ids []int) (map[int]int, error) {
 	return out, nil
 }
 
-func existingPages(db *gorm.DB, ids []int) (map[int]bool, error) {
-	var found []int
-	if err := db.Raw(`SELECT id FROM patch WHERE id IN ?`, ids).Scan(&found).Error; err != nil {
+func existingPages(ctx context.Context, db database.Conn, ids []int) (map[int]bool, error) {
+	found, err := sqlcgen.New(db).ListPages(ctx, ids)
+	if err != nil {
 		return nil, fmt.Errorf("look up pages: %w", err)
 	}
 	out := make(map[int]bool, len(found))
@@ -393,28 +382,6 @@ func existingPages(db *gorm.DB, ids []int) (map[int]bool, error) {
 		out[id] = true
 	}
 	return out, nil
-}
-
-func readMergeCursor(db *gorm.DB) (string, error) {
-	var rows []string
-	if err := db.Raw(
-		`SELECT COALESCE(last_cursor, '') FROM cron_state WHERE name = ?`, mergeSyncCronName,
-	).Scan(&rows).Error; err != nil {
-		return "", fmt.Errorf("read merge cursor: %w", err)
-	}
-	if len(rows) == 0 {
-		return "", nil
-	}
-	return rows[0], nil
-}
-
-func writeMergeCursor(db *gorm.DB, cursor string) error {
-	return db.Exec(`
-		INSERT INTO cron_state(name, last_id, last_cursor, updated_at)
-		VALUES (?, 0, ?, NOW())
-		ON CONFLICT(name) DO UPDATE
-		SET last_cursor = EXCLUDED.last_cursor, updated_at = EXCLUDED.updated_at
-	`, mergeSyncCronName, cursor).Error
 }
 
 // vndbLookup names a work's VNDB id from catalog, for a page an undone merge

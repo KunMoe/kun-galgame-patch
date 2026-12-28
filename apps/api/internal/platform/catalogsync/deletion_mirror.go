@@ -1,4 +1,4 @@
-package cron
+package catalogsync
 
 import (
 	"context"
@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/catalogsync/sqlcgen"
 	"kun-galgame-patch-api/pkg/catalogv2"
-
-	"gorm.io/gorm"
 )
 
 type workDeletions interface {
@@ -18,14 +18,13 @@ type workDeletions interface {
 // markDeletedPages stamps the pages whose work the changes feed reported gone
 // and catalog confirms deleted. Gone also means merged away, which the merge
 // cron follows, or hidden, which hydration already drops; neither is stamped.
-func markDeletedPages(ctx context.Context, db *gorm.DB, catalog workDeletions, gone []int64) (int, error) {
+func markDeletedPages(ctx context.Context, db database.Conn, catalog workDeletions, gone []int64) (int, error) {
 	if len(gone) == 0 {
 		return 0, nil
 	}
-	var pages []int64
-	if err := db.Raw(
-		`SELECT id FROM patch WHERE id IN ? AND catalog_deleted_at IS NULL`, gone,
-	).Scan(&pages).Error; err != nil {
+	q := sqlcgen.New(db)
+	pages, err := q.ListLivePages(ctx, gone)
+	if err != nil {
 		return 0, fmt.Errorf("look up gone pages: %w", err)
 	}
 	stamped := 0
@@ -44,13 +43,11 @@ func markDeletedPages(ctx context.Context, db *gorm.DB, catalog workDeletions, g
 		if perr != nil {
 			at = time.Now()
 		}
-		res := db.Exec(`
-			UPDATE patch SET catalog_deleted_at = ?, catalog_deleted_reason = ?
-			WHERE id = ? AND catalog_deleted_at IS NULL`, at, d.Reason, id)
-		if res.Error != nil {
-			return stamped, fmt.Errorf("stamp deleted page %d: %w", id, res.Error)
+		n, err := q.StampDeletedPage(ctx, sqlcgen.StampDeletedPageParams{ID: id, DeletedAt: &at, Reason: &d.Reason})
+		if err != nil {
+			return stamped, fmt.Errorf("stamp deleted page %d: %w", id, err)
 		}
-		if res.RowsAffected > 0 {
+		if n > 0 {
 			stamped++
 			slog.Info("catalog 删除了作品，本站页面随之隐藏", "work_id", id, "reason", d.Reason)
 		}
@@ -60,15 +57,13 @@ func markDeletedPages(ctx context.Context, db *gorm.DB, catalog workDeletions, g
 
 // clearRestoredPages lifts the stamp from pages whose work the feed reports
 // live again: catalog restores a deleted work under the same id.
-func clearRestoredPages(db *gorm.DB, live []int64) (int, error) {
+func clearRestoredPages(ctx context.Context, db database.Conn, live []int64) (int, error) {
 	if len(live) == 0 {
 		return 0, nil
 	}
-	res := db.Exec(`
-		UPDATE patch SET catalog_deleted_at = NULL, catalog_deleted_reason = NULL
-		WHERE id IN ? AND catalog_deleted_at IS NOT NULL`, live)
-	if res.Error != nil {
-		return 0, fmt.Errorf("clear restored pages: %w", res.Error)
+	n, err := sqlcgen.New(db).ClearRestoredPages(ctx, live)
+	if err != nil {
+		return 0, fmt.Errorf("clear restored pages: %w", err)
 	}
-	return int(res.RowsAffected), nil
+	return int(n), nil
 }

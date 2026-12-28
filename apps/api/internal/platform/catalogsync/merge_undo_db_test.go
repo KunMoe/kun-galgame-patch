@@ -1,18 +1,16 @@
-package cron
+package catalogsync
 
 import (
 	"encoding/json"
 	"fmt"
-	"os"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"slices"
 	"testing"
 
 	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
 	"kun-galgame-patch-api/pkg/catalogv2"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -26,60 +24,47 @@ const (
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 052, with `go test -count=1 -p 1`.
-func undoDB(t *testing.T) *gorm.DB {
+func undoDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT to_regclass('patch_merge_record') IS NOT NULL`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 052: %v", err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM patch_merge_record WHERE old_id BETWEEN ? AND ?`, undoOld, undoLast)
-		db.Exec(`DELETE FROM patch_redirect WHERE old_id BETWEEN ? AND ? OR new_id BETWEEN ? AND ?`,
+		testdb.Exec(t, db, `DELETE FROM patch_merge_record WHERE old_id BETWEEN $1 AND $2`, undoOld, undoLast)
+		testdb.Exec(t, db, `DELETE FROM patch_redirect WHERE old_id BETWEEN $1 AND $2 OR new_id BETWEEN $3 AND $4`,
 			undoOld, undoLast, undoOld, undoLast)
-		db.Exec(`DELETE FROM patch WHERE id BETWEEN ? AND ?`, undoOld, undoLast)
-		db.Exec(`DELETE FROM "user" WHERE id IN (?, ?)`, undoUserA, undoUserB)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id BETWEEN $1 AND $2`, undoOld, undoLast)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id IN ($1, $2)`, undoUserA, undoUserB)
 	}
 	clean()
 	t.Cleanup(clean)
-	mustExec(t, db, `INSERT INTO "user" (id, updated) VALUES (?, now()), (?, now())`, undoUserA, undoUserB)
+	testdb.Exec(t, db, `INSERT INTO "user" (id, updated) VALUES ($1, now()), ($2, now())`, undoUserA, undoUserB)
 	return db
 }
 
-func seedPage(t *testing.T, db *gorm.DB, id int, vndb string, view, status int) {
+func seedPage(t *testing.T, db *pgxpool.Pool, id int, vndb string, view, status int) {
 	t.Helper()
-	mustExec(t, db, `INSERT INTO patch (id, vndb_id, user_id, view, status, updated) VALUES (?, ?, ?, ?, ?, now())`,
+	testdb.Exec(t, db, `INSERT INTO patch (id, vndb_id, user_id, view, status, updated) VALUES ($1, $2, $3, $4, $5, now())`,
 		id, vndb, undoUserA, view, status)
 }
 
-func seedResource(t *testing.T, db *gorm.DB, page, user int, name string) int {
+func seedResource(t *testing.T, db *pgxpool.Pool, page, user int, name string) int {
 	t.Helper()
 	var id int
-	if err := db.Raw(`INSERT INTO patch_resource (storage, user_id, galgame_id, name, updated)
-		VALUES ('user', ?, ?, ?, now()) RETURNING id`, user, page, name).Scan(&id).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &id, `INSERT INTO patch_resource (storage, user_id, galgame_id, name, updated)
+		VALUES ('user', $1, $2, $3, now()) RETURNING id`, user, page, name)
 	return id
 }
 
-func pageOf(t *testing.T, db *gorm.DB, table string, id int) int {
+func pageOf(t *testing.T, db *pgxpool.Pool, table string, id int) int {
 	t.Helper()
 	var page int
-	db.Raw(fmt.Sprintf(`SELECT galgame_id FROM %s WHERE id = ?`, table), id).Scan(&page)
+	testdb.Read(t, db, &page, fmt.Sprintf(`SELECT galgame_id FROM %s WHERE id = $1`, table), id)
 	return page
 }
 
-func merge(t *testing.T, db *gorm.DB, old, survivor int) {
+func merge(t *testing.T, db *pgxpool.Pool, old, survivor int) {
 	t.Helper()
 	var r MergeSyncReport
-	if err := applyRedirects(db, []catalogv2.Redirect{{OldID: int64(old), CurrentID: int64(survivor)}}, true, &r, nil); err != nil {
+	if err := applyRedirects(t.Context(), db, []catalogv2.Redirect{{OldID: int64(old), CurrentID: int64(survivor)}}, true, &r, nil); err != nil {
 		t.Fatal(err)
 	}
 	if r.Applied() != 1 {
@@ -87,14 +72,14 @@ func merge(t *testing.T, db *gorm.DB, old, survivor int) {
 	}
 }
 
-func revoke(t *testing.T, db *gorm.DB, old int, vndbOf func(int) string) patchMerge.UndoReport {
+func revoke(t *testing.T, db *pgxpool.Pool, old int, vndbOf func(int) string) patchMerge.UndoReport {
 	t.Helper()
 	var r MergeSyncReport
-	if err := applyRedirects(db, []catalogv2.Redirect{{OldID: int64(old), CurrentID: int64(old), Revoked: true}}, true, &r, vndbOf); err != nil {
+	if err := applyRedirects(t.Context(), db, []catalogv2.Redirect{{OldID: int64(old), CurrentID: int64(old), Revoked: true}}, true, &r, vndbOf); err != nil {
 		t.Fatal(err)
 	}
 	var raw string
-	db.Raw(`SELECT undo_report::text FROM patch_merge_record WHERE old_id = ? AND undone_at IS NOT NULL ORDER BY id DESC LIMIT 1`, old).Scan(&raw)
+	testdb.Read(t, db, &raw, `SELECT undo_report::text FROM patch_merge_record WHERE old_id = $1 AND undone_at IS NOT NULL ORDER BY id DESC LIMIT 1`, old)
 	var rep patchMerge.UndoReport
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &rep); err != nil {
@@ -108,9 +93,9 @@ func TestUndoneRenumberGivesThePageBack(t *testing.T) {
 	db := undoDB(t)
 	seedPage(t, db, undoOld, "v990001", 7, 0)
 	res := seedResource(t, db, undoOld, undoUserA, "汉化补丁")
-	mustExec(t, db, `INSERT INTO user_patch_contribute_relation (user_id, galgame_id, updated) VALUES (?, ?, now())`, undoUserA, undoOld)
-	mustExec(t, db, `INSERT INTO patch_comment (user_id, galgame_id, updated) VALUES (?, ?, now())`, undoUserA, undoOld)
-	mustExec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES (?, ?, 'legacy')`, undoChain, undoOld)
+	testdb.Exec(t, db, `INSERT INTO user_patch_contribute_relation (user_id, galgame_id, updated) VALUES ($1, $2, now())`, undoUserA, undoOld)
+	testdb.Exec(t, db, `INSERT INTO patch_comment (user_id, galgame_id, updated) VALUES ($1, $2, now())`, undoUserA, undoOld)
+	testdb.Exec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES ($1, $2, 'legacy')`, undoChain, undoOld)
 
 	merge(t, db, undoOld, undoNew)
 	if pageOf(t, db, "patch_resource", res) != undoNew {
@@ -131,7 +116,7 @@ func TestUndoneRenumberGivesThePageBack(t *testing.T) {
 		UserID int
 		IsStub bool
 	}
-	db.Raw(`SELECT vndb_id, user_id, is_stub FROM patch WHERE id = ?`, undoNew).Scan(&survivor)
+	testdb.Read(t, db, &survivor, `SELECT vndb_id, user_id, is_stub FROM patch WHERE id = $1`, undoNew)
 	if survivor.VndbID != "v990002" || survivor.UserID != undoUserB || survivor.IsStub {
 		t.Errorf("survivor page = %+v, want its own vndb id, published by the late author", survivor)
 	}
@@ -140,17 +125,17 @@ func TestUndoneRenumberGivesThePageBack(t *testing.T) {
 		View          int
 		ResourceCount int
 	}
-	db.Raw(`SELECT vndb_id, view, resource_count FROM patch WHERE id = ?`, undoOld).Scan(&restored)
+	testdb.Read(t, db, &restored, `SELECT vndb_id, view, resource_count FROM patch WHERE id = $1`, undoOld)
 	if restored.VndbID != "v990001" || restored.View != 7 || restored.ResourceCount != 1 {
 		t.Errorf("restored page = %+v", restored)
 	}
 	var legacy int
-	db.Raw(`SELECT new_id FROM patch_redirect WHERE scope = 'legacy' AND old_id = ?`, undoChain).Scan(&legacy)
+	testdb.Read(t, db, &legacy, `SELECT new_id FROM patch_redirect WHERE scope = 'legacy' AND old_id = $1`, undoChain)
 	if legacy != undoOld {
 		t.Errorf("legacy /patch/%d points at %d, want the restored page again", undoChain, legacy)
 	}
 	var contributors int
-	db.Raw(`SELECT count(*) FROM user_patch_contribute_relation WHERE galgame_id = ? AND user_id = ?`, undoNew, undoUserB).Scan(&contributors)
+	testdb.Read(t, db, &contributors, `SELECT count(*) FROM user_patch_contribute_relation WHERE galgame_id = $1 AND user_id = $2`, undoNew, undoUserB)
 	if contributors != 1 {
 		t.Error("the late author is not a contributor of the survivor page")
 	}
@@ -167,13 +152,13 @@ func TestUndoneFoldSeparatesThePagesAgain(t *testing.T) {
 	gone := seedResource(t, db, undoOld, undoUserA, "之后被作者删除")
 	own := seedResource(t, db, undoNew, undoUserB, "存续方自己的")
 	for _, page := range []int{undoOld, undoNew} {
-		mustExec(t, db, `INSERT INTO user_patch_contribute_relation (user_id, galgame_id, updated) VALUES (?, ?, now())`, undoUserA, page)
-		mustExec(t, db, `INSERT INTO patch_link (galgame_id, name, url, updated) VALUES (?, 'official', 'https://x', now())`, page)
+		testdb.Exec(t, db, `INSERT INTO user_patch_contribute_relation (user_id, galgame_id, updated) VALUES ($1, $2, now())`, undoUserA, page)
+		testdb.Exec(t, db, `INSERT INTO patch_link (galgame_id, name, url, updated) VALUES ($1, 'official', 'https://x', now())`, page)
 	}
 	var dupContribution int
-	db.Raw(`SELECT id FROM user_patch_contribute_relation WHERE galgame_id = ? AND user_id = ?`, undoOld, undoUserA).Scan(&dupContribution)
+	testdb.Read(t, db, &dupContribution, `SELECT id FROM user_patch_contribute_relation WHERE galgame_id = $1 AND user_id = $2`, undoOld, undoUserA)
 	var comment int
-	db.Raw(`INSERT INTO patch_comment (user_id, galgame_id, updated) VALUES (?, ?, now()) RETURNING id`, undoUserA, undoOld).Scan(&comment)
+	testdb.Read(t, db, &comment, `INSERT INTO patch_comment (user_id, galgame_id, updated) VALUES ($1, $2, now()) RETURNING id`, undoUserA, undoOld)
 
 	merge(t, db, undoOld, undoNew)
 	var folded struct {
@@ -181,15 +166,15 @@ func TestUndoneFoldSeparatesThePagesAgain(t *testing.T) {
 		View   int
 		Status int
 	}
-	db.Raw(`SELECT vndb_id, view, status FROM patch WHERE id = ?`, undoNew).Scan(&folded)
+	testdb.Read(t, db, &folded, `SELECT vndb_id, view, status FROM patch WHERE id = $1`, undoNew)
 	if folded.VndbID != "v990003" || folded.View != 15 || folded.Status != 1 {
 		t.Fatalf("folded survivor = %+v", folded)
 	}
 	if pageOf(t, db, "patch_comment", comment) != undoNew {
 		t.Fatal("the fold let the frozen comment go with the deleted page")
 	}
-	mustExec(t, db, `UPDATE patch SET view = view + 3 WHERE id = ?`, undoNew)
-	mustExec(t, db, `DELETE FROM patch_resource WHERE id = ?`, gone)
+	testdb.Exec(t, db, `UPDATE patch SET view = view + 3 WHERE id = $1`, undoNew)
+	testdb.Exec(t, db, `DELETE FROM patch_resource WHERE id = $1`, gone)
 	late := seedResource(t, db, undoNew, undoUserB, "合并后发布")
 
 	rep := revoke(t, db, undoOld, nil)
@@ -206,7 +191,7 @@ func TestUndoneFoldSeparatesThePagesAgain(t *testing.T) {
 		t.Error("the contribution the fold dropped as a duplicate was not re-inserted")
 	}
 	var links int
-	db.Raw(`SELECT count(*) FROM patch_link WHERE galgame_id IN (?, ?)`, undoOld, undoNew).Scan(&links)
+	testdb.Read(t, db, &links, `SELECT count(*) FROM patch_link WHERE galgame_id IN ($1, $2)`, undoOld, undoNew)
 	if links != 2 {
 		t.Errorf("links = %d, want each page's own back", links)
 	}
@@ -216,7 +201,7 @@ func TestUndoneFoldSeparatesThePagesAgain(t *testing.T) {
 		View   int
 		Status int
 	}
-	db.Raw(`SELECT id, vndb_id, view, status FROM patch WHERE id IN (?, ?) ORDER BY id`, undoOld, undoNew).Scan(&pages)
+	testdb.Read(t, db, &pages, `SELECT id, vndb_id, view, status FROM patch WHERE id IN ($1, $2) ORDER BY id`, undoOld, undoNew)
 	if len(pages) != 2 ||
 		pages[0].VndbID != "v990003" || pages[0].View != 10 || pages[0].Status != 1 ||
 		pages[1].VndbID != "wiki-1499999954" || pages[1].View != 8 || pages[1].Status != 0 {
@@ -233,11 +218,11 @@ func TestUndoneFoldSeparatesThePagesAgain(t *testing.T) {
 func TestMergeBeforeRecordsOnlyLosesItsRedirect(t *testing.T) {
 	db := undoDB(t)
 	seedPage(t, db, undoNew, "v990004", 0, 0)
-	mustExec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES (?, ?, 'merge')`, undoOld, undoNew)
+	testdb.Exec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES ($1, $2, 'merge')`, undoOld, undoNew)
 
 	rep := revoke(t, db, undoOld, nil)
 	var left int64
-	db.Raw(`SELECT count(*) FROM patch_redirect WHERE scope = 'merge' AND old_id = ?`, undoOld).Scan(&left)
+	testdb.Read(t, db, &left, `SELECT count(*) FROM patch_redirect WHERE scope = 'merge' AND old_id = $1`, undoOld)
 	if left != 0 || rep.RecordID != 0 {
 		t.Fatalf("redirects left = %d, report = %+v", left, rep)
 	}
@@ -267,7 +252,7 @@ func TestUndoFindsRowsAfterTheSurvivorMovedOn(t *testing.T) {
 		t.Error("the survivor's own resource moved")
 	}
 	var vndb string
-	db.Raw(`SELECT vndb_id FROM patch WHERE id = ?`, undoOld).Scan(&vndb)
+	testdb.Read(t, db, &vndb, `SELECT vndb_id FROM patch WHERE id = $1`, undoOld)
 	if vndb != "v990005" {
 		t.Errorf("restored page vndb = %q", vndb)
 	}
@@ -300,7 +285,7 @@ func TestChainedUndosLeaveEachRowWithItsOwnWork(t *testing.T) {
 		}
 	}
 	var counts []int
-	db.Raw(`SELECT resource_count FROM patch WHERE id IN (?, ?, ?) ORDER BY id`, b, c, d).Scan(&counts)
+	testdb.Read(t, db, &counts, `SELECT resource_count FROM patch WHERE id IN ($1, $2, $3) ORDER BY id`, b, c, d)
 	if !slices.Equal(counts, []int{1, 1, 1}) {
 		t.Errorf("resource_count of B, C, D = %v, want each page counting its own", counts)
 	}
@@ -316,16 +301,16 @@ func TestUndoDoesNotUnbanAHiddenPage(t *testing.T) {
 	seedPage(t, db, undoNew, "v990014", 0, 0)
 	seedPage(t, db, undoOld, "v990015", 0, 0)
 	seedResource(t, db, undoOld, undoUserA, "被隐藏页的补丁")
-	mustExec(t, db, `UPDATE patch SET published = false WHERE id = ?`, undoOld)
-	mustExec(t, db, `INSERT INTO claim_event_processed (event_id, work_id, to_state, actor_uid) VALUES (?, ?, 'hidden', 0)`,
+	testdb.Exec(t, db, `UPDATE patch SET published = false WHERE id = $1`, undoOld)
+	testdb.Exec(t, db, `INSERT INTO claim_event_processed (event_id, work_id, to_state, actor_uid) VALUES ($1, $2, 'hidden', 0)`,
 		int64(undoOld), undoOld)
-	t.Cleanup(func() { db.Exec(`DELETE FROM claim_event_processed WHERE work_id = ?`, undoOld) })
+	t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM claim_event_processed WHERE work_id = $1`, undoOld) })
 
 	merge(t, db, undoOld, undoNew)
 	revoke(t, db, undoOld, nil)
 
 	var published bool
-	db.Raw(`SELECT published FROM patch WHERE id = ?`, undoOld).Scan(&published)
+	testdb.Read(t, db, &published, `SELECT published FROM patch WHERE id = $1`, undoOld)
 	if published {
 		t.Error("the undo published a page catalog had hidden")
 	}
@@ -337,39 +322,39 @@ func TestUndoDoesNotUnbanAHiddenPage(t *testing.T) {
 func TestUndoSurvivesAPurgedUser(t *testing.T) {
 	db := undoDB(t)
 	const purged = 1499999956
-	mustExec(t, db, `INSERT INTO "user" (id, updated) VALUES (?, now())`, purged)
-	t.Cleanup(func() { db.Exec(`DELETE FROM "user" WHERE id = ?`, purged) })
+	testdb.Exec(t, db, `INSERT INTO "user" (id, updated) VALUES ($1, now())`, purged)
+	t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, purged) })
 	seedPage(t, db, undoNew, "v990016", 0, 0)
-	mustExec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES (?, 'v990017', ?, now())`, undoOld, purged)
+	testdb.Exec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES ($1, 'v990017', $2, now())`, undoOld, purged)
 	res := seedResource(t, db, undoOld, undoUserA, "补丁")
 	for _, page := range []int{undoOld, undoNew} {
-		mustExec(t, db, `INSERT INTO user_patch_contribute_relation (user_id, galgame_id, updated) VALUES (?, ?, now())`, purged, page)
+		testdb.Exec(t, db, `INSERT INTO user_patch_contribute_relation (user_id, galgame_id, updated) VALUES ($1, $2, now())`, purged, page)
 	}
 
 	merge(t, db, undoOld, undoNew)
-	mustExec(t, db, `DELETE FROM user_patch_contribute_relation WHERE user_id = ?`, purged)
-	mustExec(t, db, `DELETE FROM "user" WHERE id = ?`, purged)
+	testdb.Exec(t, db, `DELETE FROM user_patch_contribute_relation WHERE user_id = $1`, purged)
+	testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, purged)
 	seedPage(t, db, undoChain, "v990018", 0, 0)
-	mustExec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES (?, ?, 'merge')`, undoLast, undoChain)
+	testdb.Exec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES ($1, $2, 'merge')`, undoLast, undoChain)
 
 	var r MergeSyncReport
 	items := []catalogv2.Redirect{
 		{OldID: undoOld, CurrentID: undoOld, Revoked: true},
 		{OldID: undoLast, CurrentID: undoLast, Revoked: true},
 	}
-	if err := applyRedirects(db, items, true, &r, nil); err != nil {
+	if err := applyRedirects(t.Context(), db, items, true, &r, nil); err != nil {
 		t.Fatalf("the drain stopped on a purged user: %v", err)
 	}
 	if pageOf(t, db, "patch_resource", res) != undoOld {
 		t.Error("the resource did not go back")
 	}
 	var owner int
-	db.Raw(`SELECT user_id FROM patch WHERE id = ?`, undoOld).Scan(&owner)
+	testdb.Read(t, db, &owner, `SELECT user_id FROM patch WHERE id = $1`, undoOld)
 	if owner != undoUserA {
 		t.Errorf("restored page owner = %d, want the publisher of its resources", owner)
 	}
 	var left int64
-	db.Raw(`SELECT count(*) FROM patch_redirect WHERE scope = 'merge' AND old_id = ?`, undoLast).Scan(&left)
+	testdb.Read(t, db, &left, `SELECT count(*) FROM patch_redirect WHERE scope = 'merge' AND old_id = $1`, undoLast)
 	if left != 0 {
 		t.Error("the revoke after the purged one was never reached")
 	}
@@ -382,30 +367,30 @@ func TestAFailedUndoIsRecordedAndTheDrainMovesOn(t *testing.T) {
 	seedPage(t, db, undoNew, "v990019", 0, 0)
 	seedPage(t, db, undoOld, "v990020", 0, 0)
 	merge(t, db, undoOld, undoNew)
-	mustExec(t, db, `UPDATE patch_merge_record_row SET value = jsonb_set(value, '{view}', '"many"')
-		WHERE table_name = 'patch' AND row_id = ? AND change = 'before'`, undoOld)
+	testdb.Exec(t, db, `UPDATE patch_merge_record_row SET value = jsonb_set(value, '{view}', '"many"')
+		WHERE table_name = 'patch' AND row_id = $1 AND change = 'before'`, undoOld)
 	seedPage(t, db, undoChain, "v990021", 0, 0)
-	mustExec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES (?, ?, 'merge')`, undoLast, undoChain)
+	testdb.Exec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES ($1, $2, 'merge')`, undoLast, undoChain)
 
 	var r MergeSyncReport
 	items := []catalogv2.Redirect{
 		{OldID: undoOld, CurrentID: undoOld, Revoked: true},
 		{OldID: undoLast, CurrentID: undoLast, Revoked: true},
 	}
-	if err := applyRedirects(db, items, true, &r, nil); err != nil {
+	if err := applyRedirects(t.Context(), db, items, true, &r, nil); err != nil {
 		t.Fatalf("one failed undo stopped the drain: %v", err)
 	}
 	var rec struct {
 		Open  bool
 		Error string
 	}
-	db.Raw(`SELECT undone_at IS NULL AS open, COALESCE(undo_report->>'error', '') AS error
-		FROM patch_merge_record WHERE old_id = ? ORDER BY id DESC LIMIT 1`, undoOld).Scan(&rec)
+	testdb.Read(t, db, &rec, `SELECT undone_at IS NULL AS open, COALESCE(undo_report->>'error', '') AS error
+		FROM patch_merge_record WHERE old_id = $1 ORDER BY id DESC LIMIT 1`, undoOld)
 	if !rec.Open || rec.Error == "" {
 		t.Errorf("record = %+v, want it still open with the error kept for a retry", rec)
 	}
 	var left int64
-	db.Raw(`SELECT count(*) FROM patch_redirect WHERE scope = 'merge' AND old_id IN (?, ?)`, undoOld, undoLast).Scan(&left)
+	testdb.Read(t, db, &left, `SELECT count(*) FROM patch_redirect WHERE scope = 'merge' AND old_id IN ($1, $2)`, undoOld, undoLast)
 	if left != 0 {
 		t.Errorf("%d revoked redirects left; the failure must not keep /galgame/<old> pointing at the survivor", left)
 	}
@@ -424,9 +409,9 @@ func TestUndoFollowsAFailedUndoAlongTheChain(t *testing.T) {
 
 	merge(t, db, b, c)
 	merge(t, db, c, d)
-	mustExec(t, db, `UPDATE patch_merge_record_row SET value = jsonb_set(value, '{view}', '"many"')
-		WHERE table_name = 'patch' AND row_id = ? AND change = 'before'
-		  AND record_id = (SELECT id FROM patch_merge_record WHERE old_id = ? ORDER BY id DESC LIMIT 1)`, c, c)
+	testdb.Exec(t, db, `UPDATE patch_merge_record_row SET value = jsonb_set(value, '{view}', '"many"')
+		WHERE table_name = 'patch' AND row_id = $1 AND change = 'before'
+		  AND record_id = (SELECT id FROM patch_merge_record WHERE old_id = $2 ORDER BY id DESC LIMIT 1)`, c, c)
 	revoke(t, db, c, nil)
 	rep := revoke(t, db, b, nil)
 
@@ -459,22 +444,22 @@ func TestUndoSaysWhenTheRetiredIdAlreadyHasAPage(t *testing.T) {
 func TestHeirIsTheEarliestPublisher(t *testing.T) {
 	db := undoDB(t)
 	const purged = 1499999957
-	mustExec(t, db, `INSERT INTO "user" (id, updated) VALUES (?, now())`, purged)
-	t.Cleanup(func() { db.Exec(`DELETE FROM "user" WHERE id = ?`, purged) })
+	testdb.Exec(t, db, `INSERT INTO "user" (id, updated) VALUES ($1, now())`, purged)
+	t.Cleanup(func() { testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, purged) })
 	seedPage(t, db, undoNew, "v990035", 0, 0)
-	mustExec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES (?, 'v990036', ?, now())`, undoOld, purged)
-	mustExec(t, db, `INSERT INTO patch_resource (storage, user_id, galgame_id, created, updated)
-		VALUES ('user', ?, ?, '2026-05-01', now())`, undoUserB, undoOld)
-	mustExec(t, db, `INSERT INTO patch_resource (storage, user_id, galgame_id, created, updated)
-		VALUES ('user', ?, ?, '2026-01-01', now())`, undoUserA, undoOld)
+	testdb.Exec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES ($1, 'v990036', $2, now())`, undoOld, purged)
+	testdb.Exec(t, db, `INSERT INTO patch_resource (storage, user_id, galgame_id, created, updated)
+		VALUES ('user', $1, $2, '2026-05-01', now())`, undoUserB, undoOld)
+	testdb.Exec(t, db, `INSERT INTO patch_resource (storage, user_id, galgame_id, created, updated)
+		VALUES ('user', $1, $2, '2026-01-01', now())`, undoUserA, undoOld)
 
 	merge(t, db, undoOld, undoNew)
-	mustExec(t, db, `UPDATE patch SET user_id = ? WHERE user_id = ?`, undoUserA, purged)
-	mustExec(t, db, `DELETE FROM "user" WHERE id = ?`, purged)
+	testdb.Exec(t, db, `UPDATE patch SET user_id = $1 WHERE user_id = $2`, undoUserA, purged)
+	testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, purged)
 	revoke(t, db, undoOld, nil)
 
 	var owner int
-	db.Raw(`SELECT user_id FROM patch WHERE id = ?`, undoOld).Scan(&owner)
+	testdb.Read(t, db, &owner, `SELECT user_id FROM patch WHERE id = $1`, undoOld)
 	if owner != undoUserA {
 		t.Errorf("restored page owner = %d, want %d who published first", owner, undoUserA)
 	}
@@ -495,13 +480,13 @@ func TestUndoOfAnIdWhoseRedirectWasRepointed(t *testing.T) {
 
 	merge(t, db, x, a)
 	var r MergeSyncReport
-	if err := applyRedirects(db, []catalogv2.Redirect{
+	if err := applyRedirects(t.Context(), db, []catalogv2.Redirect{
 		{OldID: int64(x), CurrentID: int64(b)},
 		{OldID: int64(a), CurrentID: int64(b)},
 	}, true, &r, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyRedirects(db, []catalogv2.Redirect{
+	if err := applyRedirects(t.Context(), db, []catalogv2.Redirect{
 		{OldID: int64(a), CurrentID: int64(a), Revoked: true},
 		{OldID: int64(x), CurrentID: int64(a)},
 	}, true, &r, nil); err != nil {
@@ -513,7 +498,7 @@ func TestUndoOfAnIdWhoseRedirectWasRepointed(t *testing.T) {
 		t.Errorf("X's resource on %d, want back on X", got)
 	}
 	var open int64
-	db.Raw(`SELECT count(*) FROM patch_merge_record WHERE old_id = ? AND undone_at IS NULL`, x).Scan(&open)
+	testdb.Read(t, db, &open, `SELECT count(*) FROM patch_merge_record WHERE old_id = $1 AND undone_at IS NULL`, x)
 	if open != 0 {
 		t.Errorf("%d records of X still open after its merge was undone", open)
 	}

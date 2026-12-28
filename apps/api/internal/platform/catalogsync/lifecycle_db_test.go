@@ -1,11 +1,13 @@
-package cron
+package catalogsync
 
 import (
 	"context"
 	"fmt"
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -16,9 +18,7 @@ import (
 	"kun-galgame-patch-api/pkg/upstream"
 	"kun-galgame-patch-api/pkg/utils"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -34,41 +34,22 @@ const (
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 051, with `go test -count=1 -p 1`.
-func lifecycleDB(t *testing.T) *gorm.DB {
+func lifecycleDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_DSN")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_DSN is not set")
-	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var migrated bool
-	if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
-		WHERE table_name = 'patch' AND column_name = 'catalog_deleted_at')`).Scan(&migrated).Error; err != nil || !migrated {
-		t.Fatalf("TEST_DATABASE_DSN is not migrated through 051: %v", err)
-	}
+	db := testdb.Open(t)
 	clean := func() {
-		db.Exec(`DELETE FROM patch_redirect WHERE old_id BETWEEN ? AND ?`, deletedPage, neverRecorded)
-		db.Exec(`DELETE FROM patch WHERE id BETWEEN ? AND ?`, deletedPage, neverRecorded)
-		db.Exec(`DELETE FROM "user" WHERE id = ?`, lifecycleUser)
+		testdb.Exec(t, db, `DELETE FROM patch_redirect WHERE old_id BETWEEN $1 AND $2`, deletedPage, neverRecorded)
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id BETWEEN $1 AND $2`, deletedPage, neverRecorded)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, lifecycleUser)
 	}
 	clean()
 	t.Cleanup(clean)
-	mustExec(t, db, `INSERT INTO "user" (id, updated) VALUES (?, now())`, lifecycleUser)
+	testdb.Exec(t, db, `INSERT INTO "user" (id, updated) VALUES ($1, now())`, lifecycleUser)
 	for _, id := range []int{deletedPage, livePage, mergedPage, revokedSurvivor} {
-		mustExec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES (?, ?, ?, now())`,
+		testdb.Exec(t, db, `INSERT INTO patch (id, vndb_id, user_id, updated) VALUES ($1, $2, $3, now())`,
 			id, fmt.Sprintf("v-lifecycle-%d", id), lifecycleUser)
 	}
 	return db
-}
-
-func mustExec(t *testing.T, db *gorm.DB, q string, args ...any) {
-	t.Helper()
-	if err := db.Exec(q, args...).Error; err != nil {
-		t.Fatalf("%s: %v", q, err)
-	}
 }
 
 type deletionAnswers map[int64]error
@@ -83,16 +64,13 @@ func (a deletionAnswers) WorkDeletion(_ context.Context, id int64) (*catalogv2.D
 	return nil, nil
 }
 
-func deletionStamp(t *testing.T, db *gorm.DB, id int) (*time.Time, *string) {
+func deletionStamp(t *testing.T, db *pgxpool.Pool, id int) (*time.Time, *string) {
 	t.Helper()
 	var row struct {
 		CatalogDeletedAt     *time.Time
 		CatalogDeletedReason *string
 	}
-	if err := db.Raw(`SELECT catalog_deleted_at, catalog_deleted_reason FROM patch WHERE id = ?`, id).
-		Scan(&row).Error; err != nil {
-		t.Fatal(err)
-	}
+	testdb.Read(t, db, &row, `SELECT catalog_deleted_at, catalog_deleted_reason FROM patch WHERE id = $1`, id)
 	return row.CatalogDeletedAt, row.CatalogDeletedReason
 }
 
@@ -124,10 +102,11 @@ func TestDeletedWorkIsHiddenUntilRestored(t *testing.T) {
 
 	t.Run("lists leave the page out under every gate", func(t *testing.T) {
 		for _, cl := range []string{utils.ContentLimitSFW, utils.ContentLimitNSFW, utils.ContentLimitAll, ""} {
-			var ids []int
-			q := utils.ScopeListablePatches(db.Table("patch").Select("id"), cl).
-				Where("id BETWEEN ? AND ?", deletedPage, livePage)
-			if err := q.Scan(&ids).Error; err != nil {
+			var w database.Where
+			patchRepo.WhereListable(&w, cl)
+			w.And(`id BETWEEN ? AND ?`, deletedPage, livePage)
+			ids, err := database.Column[int](t.Context(), db, `SELECT id FROM patch`+w.SQL(), w.Args()...)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if len(ids) != 1 || ids[0] != livePage {
@@ -143,7 +122,7 @@ func TestDeletedWorkIsHiddenUntilRestored(t *testing.T) {
 		}
 	})
 
-	n, err = clearRestoredPages(db, []int64{deletedPage, livePage})
+	n, err = clearRestoredPages(t.Context(), db, []int64{deletedPage, livePage})
 	if err != nil || n != 1 {
 		t.Fatalf("clearRestoredPages = (%d, %v), want the restored page cleared", n, err)
 	}
@@ -154,7 +133,7 @@ func TestDeletedWorkIsHiddenUntilRestored(t *testing.T) {
 
 func TestRevokedMergeDropsTheRedirect(t *testing.T) {
 	db := lifecycleDB(t)
-	mustExec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES (?, ?, 'merge'), (?, ?, 'legacy')`,
+	testdb.Exec(t, db, `INSERT INTO patch_redirect (old_id, new_id, scope) VALUES ($1, $2, 'merge'), ($3, $4, 'legacy')`,
 		revokedOld, revokedSurvivor, revokedOld, revokedSurvivor)
 
 	items := []catalogv2.Redirect{
@@ -163,34 +142,34 @@ func TestRevokedMergeDropsTheRedirect(t *testing.T) {
 	}
 
 	var dry MergeSyncReport
-	if err := applyRedirects(db, items, false, &dry, nil); err != nil {
+	if err := applyRedirects(t.Context(), db, items, false, &dry, nil); err != nil {
 		t.Fatal(err)
 	}
 	if dry.Revoked != 1 || dry.Skipped != 1 {
 		t.Fatalf("dry run = %+v, want one revoke and one row this site never recorded", dry)
 	}
-	if ledger, _ := mergeLedger(db, []int{revokedOld}); ledger[revokedOld] != revokedSurvivor {
+	if ledger, _ := mergeLedger(t.Context(), db, []int{revokedOld}); ledger[revokedOld] != revokedSurvivor {
 		t.Fatal("a dry run deleted the redirect")
 	}
 
 	var report MergeSyncReport
-	if err := applyRedirects(db, items, true, &report, nil); err != nil {
+	if err := applyRedirects(t.Context(), db, items, true, &report, nil); err != nil {
 		t.Fatal(err)
 	}
 	if report.Revoked != 1 || report.Applied() != 1 {
 		t.Fatalf("report = %+v", report)
 	}
-	if ledger, _ := mergeLedger(db, []int{revokedOld}); len(ledger) != 0 {
+	if ledger, _ := mergeLedger(t.Context(), db, []int{revokedOld}); len(ledger) != 0 {
 		t.Fatalf("merge ledger = %v, want /galgame/%d to stop redirecting", ledger, revokedOld)
 	}
 	var legacy int64
-	db.Raw(`SELECT count(*) FROM patch_redirect WHERE scope = 'legacy' AND old_id = ?`, revokedOld).Scan(&legacy)
+	testdb.Read(t, db, &legacy, `SELECT count(*) FROM patch_redirect WHERE scope = 'legacy' AND old_id = $1`, revokedOld)
 	if legacy != 1 {
 		t.Error("the revoke took the legacy row too; /patch/<n> is a different namespace")
 	}
 
 	var replay MergeSyncReport
-	if err := applyRedirects(db, items[:1], true, &replay, nil); err != nil || replay.Applied() != 0 {
+	if err := applyRedirects(t.Context(), db, items[:1], true, &replay, nil); err != nil || replay.Applied() != 0 {
 		t.Fatalf("replayed tail = (%+v, %v), want nothing left to do", replay, err)
 	}
 }
@@ -200,23 +179,23 @@ func TestRevokedMergeDropsTheRedirect(t *testing.T) {
 func TestDeletionStampReachesTheFeeds(t *testing.T) {
 	db := lifecycleDB(t)
 	var public, disabled int
-	db.Raw(`INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', ?, ?, now()) RETURNING id`,
-		lifecycleUser, deletedPage).Scan(&public)
-	db.Raw(`INSERT INTO patch_resource (storage, user_id, galgame_id, status, updated) VALUES ('user', ?, ?, 1, now()) RETURNING id`,
-		lifecycleUser, deletedPage).Scan(&disabled)
+	testdb.Read(t, db, &public, `INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', $1, $2, now()) RETURNING id`,
+		lifecycleUser, deletedPage)
+	testdb.Read(t, db, &disabled, `INSERT INTO patch_resource (storage, user_id, galgame_id, status, updated) VALUES ('user', $1, $2, 1, now()) RETURNING id`,
+		lifecycleUser, deletedPage)
 	t.Cleanup(func() {
-		db.Exec(`DELETE FROM patch_resource_change WHERE resource_id IN (?, ?)`, public, disabled)
-		db.Exec(`DELETE FROM activity_push_queue WHERE key = ?`, fmt.Sprintf("patch_resource:%d", public))
-		db.Exec(`DELETE FROM anchor_presentation_queue WHERE anchor_id IN (?, ?)`, fmt.Sprint(deletedPage), fmt.Sprint(public))
+		testdb.Exec(t, db, `DELETE FROM patch_resource_change WHERE resource_id IN ($1, $2)`, public, disabled)
+		testdb.Exec(t, db, `DELETE FROM activity_push_queue WHERE key = $1`, fmt.Sprintf("patch_resource:%d", public))
+		testdb.Exec(t, db, `DELETE FROM anchor_presentation_queue WHERE anchor_id IN ($1, $2)`, fmt.Sprint(deletedPage), fmt.Sprint(public))
 	})
 	kinds := func() []string {
 		var out []string
-		db.Raw(`SELECT kind FROM patch_resource_change WHERE resource_id IN (?, ?) ORDER BY seq`, public, disabled).Scan(&out)
+		testdb.Read(t, db, &out, `SELECT kind FROM patch_resource_change WHERE resource_id IN ($1, $2) ORDER BY seq`, public, disabled)
 		return out
 	}
-	db.Exec(`DELETE FROM patch_resource_change WHERE resource_id IN (?, ?)`, public, disabled)
-	db.Exec(`DELETE FROM activity_push_queue WHERE key = ?`, fmt.Sprintf("patch_resource:%d", public))
-	db.Exec(`DELETE FROM anchor_presentation_queue WHERE anchor_id = ?`, fmt.Sprint(deletedPage))
+	testdb.Exec(t, db, `DELETE FROM patch_resource_change WHERE resource_id IN ($1, $2)`, public, disabled)
+	testdb.Exec(t, db, `DELETE FROM activity_push_queue WHERE key = $1`, fmt.Sprintf("patch_resource:%d", public))
+	testdb.Exec(t, db, `DELETE FROM anchor_presentation_queue WHERE anchor_id = $1`, fmt.Sprint(deletedPage))
 
 	if _, err := markDeletedPages(context.Background(), db, deletionAnswers{}, []int64{deletedPage}); err != nil {
 		t.Fatal(err)
@@ -225,13 +204,13 @@ func TestDeletionStampReachesTheFeeds(t *testing.T) {
 		t.Fatalf("feed after the stamp = %v, want one hidden for the public resource only", got)
 	}
 	var queued, presented int64
-	db.Raw(`SELECT count(*) FROM activity_push_queue WHERE key = ?`, fmt.Sprintf("patch_resource:%d", public)).Scan(&queued)
-	db.Raw(`SELECT count(*) FROM anchor_presentation_queue WHERE anchor_kind = 1 AND anchor_id = ?`, fmt.Sprint(deletedPage)).Scan(&presented)
+	testdb.Read(t, db, &queued, `SELECT count(*) FROM activity_push_queue WHERE key = $1`, fmt.Sprintf("patch_resource:%d", public))
+	testdb.Read(t, db, &presented, `SELECT count(*) FROM anchor_presentation_queue WHERE anchor_kind = 1 AND anchor_id = $1`, fmt.Sprint(deletedPage))
 	if queued != 1 || presented != 1 {
 		t.Errorf("activity queued %d, page presentation queued %d, want both", queued, presented)
 	}
 
-	if _, err := clearRestoredPages(db, []int64{deletedPage}); err != nil {
+	if _, err := clearRestoredPages(t.Context(), db, []int64{deletedPage}); err != nil {
 		t.Fatal(err)
 	}
 	if got := kinds(); len(got) != 2 || got[1] != "restored" {
@@ -241,17 +220,17 @@ func TestDeletionStampReachesTheFeeds(t *testing.T) {
 
 func TestLiveWorkPredicates(t *testing.T) {
 	db := lifecycleDB(t)
-	mustExec(t, db, `UPDATE patch SET catalog_deleted_at = now() WHERE id = ?`, deletedPage)
+	testdb.Exec(t, db, `UPDATE patch SET catalog_deleted_at = now() WHERE id = $1`, deletedPage)
 	var res []int
 	for _, page := range []int{deletedPage, livePage} {
 		var id int
-		db.Raw(`INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', ?, ?, now()) RETURNING id`,
-			lifecycleUser, page).Scan(&id)
+		testdb.Read(t, db, &id, `INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', $1, $2, now()) RETURNING id`,
+			lifecycleUser, page)
 		res = append(res, id)
 	}
 	var pages, resources []int
-	db.Raw(`SELECT id FROM patch p WHERE id IN (?, ?) AND `+utils.LiveWorkPage("p"), deletedPage, livePage).Scan(&pages)
-	db.Raw(`SELECT id FROM patch_resource r WHERE id IN ? AND `+utils.LiveWorkResource("r"), res).Scan(&resources)
+	testdb.Read(t, db, &pages, `SELECT id FROM patch WHERE id IN ($1, $2) AND `+patchRepo.LivePage, deletedPage, livePage)
+	testdb.Read(t, db, &resources, `SELECT id FROM patch_resource WHERE id = ANY($1) AND `+patchRepo.LiveResource, res)
 	if len(pages) != 1 || pages[0] != livePage || len(resources) != 1 || resources[0] != res[1] {
 		t.Fatalf("pages %v resources %v, want only the live work's", pages, resources)
 	}
@@ -269,7 +248,7 @@ func TestDisplayVerdictReachesThePage(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	galgame := galgameClient.NewWithKey(srv.URL, "nmk_test_key")
-	mustExec(t, db, `UPDATE patch SET content_limit = 'sfw' WHERE id = ?`, livePage)
+	testdb.Exec(t, db, `UPDATE patch SET content_limit = 'sfw' WHERE id = $1`, livePage)
 
 	ids := []int64{livePage, deletedPage}
 	n, err := applyDisplayVerdicts(context.Background(), db, galgame, ids)
@@ -279,7 +258,7 @@ func TestDisplayVerdictReachesThePage(t *testing.T) {
 	got := map[int]*string{}
 	for _, id := range []int{livePage, deletedPage} {
 		var cl *string
-		db.Raw(`SELECT content_limit FROM patch WHERE id = ?`, id).Scan(&cl)
+		testdb.Read(t, db, &cl, `SELECT content_limit FROM patch WHERE id = $1`, id)
 		got[id] = cl
 	}
 	if got[livePage] == nil || *got[livePage] != "nsfw" || got[deletedPage] == nil || *got[deletedPage] != "sfw" {
@@ -293,7 +272,7 @@ func TestDisplayVerdictReachesThePage(t *testing.T) {
 
 func TestUnmirroredPageIsFilledOnceCaughtUp(t *testing.T) {
 	db := lifecycleDB(t)
-	mustExec(t, db, `UPDATE patch SET catalog_deleted_at = now() WHERE id = ?`, deletedPage)
+	testdb.Exec(t, db, `UPDATE patch SET catalog_deleted_at = now() WHERE id = $1`, deletedPage)
 	verdicts := map[string]string{fmt.Sprint(livePage): "nsfw", fmt.Sprint(mergedPage): "sfw", fmt.Sprint(deletedPage): "sfw"}
 	var asked []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -321,7 +300,7 @@ func TestUnmirroredPageIsFilledOnceCaughtUp(t *testing.T) {
 	}
 	for id, want := range map[int]string{livePage: "nsfw", mergedPage: "sfw"} {
 		var cl *string
-		db.Raw(`SELECT content_limit FROM patch WHERE id = ?`, id).Scan(&cl)
+		testdb.Read(t, db, &cl, `SELECT content_limit FROM patch WHERE id = $1`, id)
 		if cl == nil || *cl != want {
 			t.Errorf("page %d content_limit = %v, want %s", id, cl, want)
 		}
