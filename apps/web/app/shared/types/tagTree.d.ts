@@ -1,4 +1,4 @@
-// Matches apps/api/internal/galgame/client/catalog_tag_tree.go.
+// Matches apps/api/internal/platform/galgame/client/catalog_tag_tree.go.
 
 interface TagRef {
   id: number

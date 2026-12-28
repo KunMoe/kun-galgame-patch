@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	galgameClient "kun-galgame-patch-api/internal/galgame/client"
 	"kun-galgame-patch-api/internal/infrastructure/database"
-	patchRepo "kun-galgame-patch-api/internal/patch/repository"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/logger"
@@ -49,7 +49,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	db := database.NewPostgres(cfg.Database, cfg.Server.Mode)
+	ctx := context.Background()
+	db, err := database.Open(ctx, cfg.Database)
+	if err != nil {
+		slog.Error("connect to the database", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
 	galgame := galgameClient.NewWithKey(cfg.NextMoeAPI.BaseURL, cfg.NextMoeAPI.APIKey)
 
 	artCfg := cfg.Artifact
@@ -71,7 +77,6 @@ func main() {
 
 	imp := &Importer{db: db, repo: patchRepo.New(db), galgame: galgame, art: art, userID: *userID, dryRun: *dryRun, touched: map[int]struct{}{}}
 
-	ctx := context.Background()
 	counts := map[status]int{}
 	var catalogMissing, failed []fileResult
 	tally := func(phase string, r fileResult) {

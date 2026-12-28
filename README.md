@@ -28,17 +28,18 @@
 
 | 包 | 名称 | 技术栈 | 说明 |
 | --- | --- | --- | --- |
-| `apps/api` | `@apps/api` | **Go 1.26 · Fiber v2 · GORM (pgx) · PostgreSQL · Redis** | 后端 API 服务，`/api/v1` 前缀，开发端口 `5214` |
+| `apps/api` | `@apps/api` | **Go 1.27 · net/http · Huma (OpenAPI) · sqlc + pgx · goose · PostgreSQL · Redis** | 后端 API 服务，`/api/v1` 前缀，开发端口 `5214` |
 | `apps/web` | `@apps/web` | **Nuxt 4 · Vue 3 (`<script setup>`) · Pinia · Tailwind 4 · Zod** | 前端 SSR 应用，开发端口 `6969` |
 | `packages/ui` | `@kun/ui` | **Nuxt Layer** | 共享 UI 组件库（被 `apps/web` 以 layer 形式 `extends`） |
 
 ### 后端 `apps/api`
 
-- **Go + Fiber v2** Web 框架，**GORM + pgx** 访问 PostgreSQL，**go-redis** 管理会话。
-- 采用 5 层模块结构 `model → dto → repository → service → handler`，模块按业务域划分：`auth` / `patch` / `user` / `chat` / `message` / `admin` / `galgame` / `about` / `setting` 等。
+- **net/http**（`ServeMux`）+ **Huma v2**：每个接口的入参、出参都是 Go 类型，校验与 OpenAPI 文档（`apps/api/openapi/site.yaml`）由同一份类型得出。
+- **sqlc + pgx**：SQL 写在各业务域的 `queries.sql`，生成类型安全的 Go 代码；**go-redis** 管理会话。
+- 目录：`internal/platform/<业务域>`（`auth` / `patch` / `browse` / `comment` / `user` / `upload` …，各自注册自己的路由）、`internal/infrastructure`（数据库、HTTP 边界、缓存、Markdown）、`internal/app`（装配）。
 - 纯 Go 图像处理（`disintegration/imaging` + `golang.org/x/image`，**无 CGO**），Markdown 渲染用 `goldmark`，定时任务用 `robfig/cron`，对象存储用 `minio-go`。
 - 多个可执行命令位于 `apps/api/cmd/`：`server`（HTTP 服务）、`migrate`（SQL 迁移）以及若干一次性数据迁移/回填工具。
-- SQL 迁移文件位于 `apps/api/migrations/`（`*.up.sql` / `*.down.sql` 成对）。
+- SQL 迁移文件位于 `apps/api/migrations/`（goose，内嵌在二进制里）。
 
 ### 前端 `apps/web`
 
@@ -62,7 +63,7 @@
 ### 环境要求
 
 - **Node.js 22+** 与 **pnpm 10**（`corepack enable` 即可获得正确版本）
-- **Go 1.26+**
+- **Go 1.27+**
 - 可访问的 **PostgreSQL** 与 **Redis**，以及上述 OAuth / Wiki / Image 上游服务
 
 > **一条命令起本地平台。** 整套 nextmoe 平台（OAuth / image / galgame-wiki /
@@ -109,7 +110,7 @@ pnpm test:api     # 后端 go test ./...
 pnpm format       # 前后端格式化（prettier / gofmt）
 ```
 
-数据库迁移在 `apps/api` 内执行：构建并运行 `migrate` 命令（容器化部署见下文 `docker compose run --rm migrate`）。
+数据库迁移在 `apps/api` 内执行：`make migrate-up`（`migrate-status` 查看状态；容器化部署见下文 `docker compose run --rm migrate`）。
 
 ## 部署
 
@@ -143,7 +144,7 @@ docker compose run --rm migrate    # 按需执行 SQL 迁移
 
 本网站最大的目的是, 帮助全体 Galgame 玩家提供存档, 错误修正补丁等必要资源, 提供零门槛的获取渠道
 
-以及对现代 Web 开发技术的研究, 例如 Go, Fiber, GORM, PostgreSQL, Redis, Nuxt 4, Vue 3, Pinia, Tailwind CSS 4, Zod, Milkdown, CodeMirror, Unified.js, S3 Object Storage, OAuth 2.0 (PKCE), Docker, distroless 镜像等等
+以及对现代 Web 开发技术的研究, 例如 Go, Huma, sqlc, PostgreSQL, Redis, Nuxt 4, Vue 3, Pinia, Tailwind CSS 4, Zod, Milkdown, CodeMirror, Unified.js, S3 Object Storage, OAuth 2.0 (PKCE), Docker, distroless 镜像等等
 
 对以上 Web 开发技术感兴趣的朋友们, 可以加入本文末尾的 Telegram 开发群组
 

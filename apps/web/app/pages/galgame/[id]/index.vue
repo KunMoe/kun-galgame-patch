@@ -70,6 +70,8 @@ const patch = computed(() =>
   header.value?.moved_to || header.value?.deleted ? null : header.value
 )
 
+useViewBeacon(() => (patch.value ? `/history/work/${patch.value.id}` : null))
+
 const chipUserId = computed(
   () => patch.value?.creator?.id ?? patch.value?.user?.id ?? 0
 )

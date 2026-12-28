@@ -4,14 +4,14 @@
 
 1. **No background gradients in any UI, ever.** Never use gradient backgrounds in UI design (`bg-gradient-*`, `from-*/via-*/to-*`, `linear-gradient()`, `radial-gradient()`, `conic-gradient()`, etc.); use solid colors from the project's palette. **One sanctioned exception**, granted 2026-08-28 and carried by an inline comment at the site: the galgame card's bottom scrim (`components/galgame/Card.vue`), a black bottom-to-top fade that keeps the view/download counts legible over an arbitrary cover — the same one the forum card uses. Do not remove it in a no-gradient sweep, and do not read it as licence for a second one.
 2. **Prefer KunUI components; do not modify KunUI itself.** When adding or changing frontend UI, reach for a KunUI component (`@kungal/ui-*`) first — do not hand-roll a native/custom component unless there is genuinely no KunUI equivalent for what you need. If KunUI appears to have a bug or is missing a feature, **do not edit KunUI's code** (it is a shared upstream library) — report it to the user directly instead, and let them decide how to proceed.
-3. **The page id IS the catalog work id — `patch.id == catalog_work.id`, always, and no second copy of it exists.** These were two id spaces until 2026-09-13, and the divergence was an accident rather than a design: catalog minted a fresh identity when it imported the retired wiki instead of preserving the wiki id, and the offset then drifted. Measured over production's 64,694 kungal claims as `gid - work_id`: median **+185** across the 62,574 wiki-era rows, a constant **−163,863** across the 1,938 this site numbered itself after the wiki retired, and **0 / 0 / 0 across the 182 games minted since** — the design had already converged and only the legacy block was stranded. `cmd/align-patch-ids` closed it (migrations 037/038).
+3. **The page id IS the catalog work id — `patch.id == catalog_work.id`, always, and no second copy of it exists.** These were two id spaces until 2026-09-13, and the divergence was an accident rather than a design: catalog minted a fresh identity when it imported the retired wiki instead of preserving the wiki id, and the offset then drifted. Measured over production's 64,694 kungal claims as `gid - work_id`: median **+185** across the 62,574 wiki-era rows, a constant **−163,863** across the 1,938 this site numbered itself after the wiki retired, and **0 / 0 / 0 across the 182 games minted since** — the design had already converged and only the legacy block was stranded. The renumber closed it (migrations 037/038).
    - There is **no `patch.catalog_work_id`** and no mapping helper. Re-adding either re-creates the class of bug this ended: 63 rows carried another game's work id, derived once by a rule that was wrong for `wiki-<n>` rows, and nothing ever refreshed them.
    - A page catalog cannot name lives at `patch.id >= model.LocalOnlyIDBase` (1,500,000,000), never on a small integer — catalog will eventually mint a work with that number and the collision is silent.
    - **The forum converged too** (forum G0, infra #292, 2026-09-23): kungal's `galgame.id` is the same integer, and every kungal claim carries `product_work_id == id` (65,232 / 65,232 live claims on 2026-11-05; a merge moves it to the survivor, infra #293). A link to the forum is `{kungal}/galgame/<patch.id>`, and it works for unclaimed works as well, because the forum creates its row under the id catalog names. `forum_gid` was retired with this. Do not bring back any field that reads a claim's `site_work_id` / `product_work_id` as a page id: another tenant's `product_work_id` still names that tenant's own rows, which is why every claim read pins `site=kungal`.
    - **The old numbers did not vanish.** 9,519 pre-037 page ids are also a live catalog work id, so `/patch/<n>` and `/galgame/<n>` name different games for 8,484 pages (5,731 published). `/patch/<n>` resolves ONLY out of `patch_redirect` with `scope='legacy'` and 404s on a miss; `/galgame/<n>` reads only `scope='merge'`. One number can legitimately hold **both** rows with different targets — 24 do — which is why that table is keyed `(scope, old_id)` since migration 039, never `old_id` alone. Never infer one namespace from the other: substituting id spaces does not error, it renders a different game — kungal's collection page did exactly that for 192,178 of production's 252,544 folder items.
 
 
-galgame **patch / resource site**. `apps/api` = Go Fiber v3 + GORM + Postgres, `apps/web` = Nuxt 4.
+galgame **patch / resource site**. `apps/api` = Go net/http + Huma + sqlc/pgx + Postgres, `apps/web` = Nuxt 4.
 This repo is one of the **downstreams of nextmoe-infra (OAuth / identity / contract hub)** (the other being kun-galgame-forum / kungal).
 
 ## Core Engineering Principles
@@ -31,7 +31,7 @@ This repo is one of the **downstreams of nextmoe-infra (OAuth / identity / contr
 11. A Nuxt page — and any component used as a page/route root — must have a **single real root element**: never `display: contents` (generates no box, so the transition can't attach) and never a leading comment / whitespace / sibling at the template root (a comment is itself a root node). Either trips Nuxt's "does not have a single root node" warning and drops the page-transition enter animation (the page appears without animating). Keep explanatory comments *inside* the root element.
 12. Reserve the scrollbar gutter globally — `html { scrollbar-gutter: stable }`, with an `overflow-y: scroll` `@supports` fallback — so the document width is constant across routes. Otherwise navigating from a scrolling page to a height-locked one (no scrollbar) removes the classic scrollbar's ~15px and the centered layout shifts sideways: a "teleport" at the tail of the page transition. This is a browser layout fact, not a transition bug. Use single-edge `stable` (`both-edges` is buggy in Chrome); it's a harmless no-op under overlay scrollbars (macOS/iOS).
 13. **One task = one Codex session; one assigned target repo = one branch = one worktree.** Never let two sessions write this checkout; prefer `codex-session new kun-galgame-patch <session>`. The launcher exposes source-repo reference material through `$CODEX_SESSION_REFS` when present; read it in place and never copy it into any worktree. A single-repo session may write only its own worktree; an explicitly coordinated cross-repo operation may write only separately assigned target worktrees. Launcher source checkouts and refs are always read-only.
-14. DB-backed tests must use only the launcher-provided, explicit, unique `TEST_DATABASE_DSN`; never discover or fall back to a DSN from `.env`, and never print the DSN. Run shared-database Go integration suites with `-count=1 -p 1`, never against a live or rehearsal database.
+14. DB-backed tests must use only the launcher-provided, explicit, unique `TEST_DATABASE_DSN`; never discover or fall back to a DSN from `.env`, and never print the DSN. The suites take one advisory lock per process, so a plain `go test ./...` is safe on a single database; never point it at a live or rehearsal one.
 
 ## Comments
 
@@ -53,6 +53,16 @@ Write the conclusion, not the mechanism. `// splitCommand takes the subcommand o
 Never write: restatements of the code, section banners, `TODO` without an owner, or doc comments that only echo the identifier (`// New creates a new X`). Exported Go identifiers get a doc comment only when the name alone is ambiguous. If a comment explains what a name means, rename the thing and delete the comment.
 
 English, and short. When in doubt, delete it — a wrong comment costs more than a missing one, and the missing one gets written the day it is needed.
+
+## Backend layout (`apps/api`)
+
+- `internal/platform/<domain>` is a business domain and owns its routes: `Register(httpapi.Router)`, and `RegisterAdmin` for `/admin`. `internal/infrastructure` is what domains stand on (`database`, `httpapi`, `cache`, `markdown`), `internal/app` only assembles. Handlers are `func(ctx, *Input) (Output, error)`; they never see the request or the response writer.
+- **`/api/v1` is code-first.** An operation's Go types are its validation and its published schema (`apps/api/openapi/site.yaml`). After changing one, run `make generate`; `TestTheCommittedDocumentIsCurrent` fails otherwise. `/v2/moyu` is the opposite: its contract is written by hand in `docs/open-api/moyu-openapi.yaml`, because third parties build against its prose, and `face/service/spec_test.go` holds the parser to it.
+- A route says who may call it where it is registered: `r.User()`, `r.Viewer()` (anonymous allowed), `.Need(perm.X)`, `.Limit(name, n, window)`. Return an `*errors.AppError` to word a refusal, or the plain error: an upstream failure is mapped and anything else is logged and answered 500.
+- An embedded input struct must be an **exported** type. huma skips unexported ones without a word, so their parameters would never be read; registration panics on it.
+- `/patch/{id}/comment` and `/patch/comment/{id}` cannot share a `ServeMux`. A new literal segment beside `/patch/{id}` goes in `httpapi.Literals`.
+- A read's context ends when its caller hangs up; a write's does not (`middleware.Request`). Work that must outlive a GET needs `context.WithoutCancel`.
+- Queries live in each domain's `queries.sql` and compile through sqlc (`make generate`, `sqlc diff` in CI). A filter that sqlc cannot express uses `database.Where`. A nil Go slice is SQL `NULL`, and `cardinality(NULL) = 0` is not true.
 
 ## Current catalog cutover state
 
@@ -83,9 +93,8 @@ Every comment on this site is a post in NextMoe's community primitive
 (`kun_community`), read and written over `KUN_COMMUNITY_API_BASE` by
 `pkg/communityclient`. `patch_comment` and `user_patch_comment_like_relation`
 are FROZEN — the import's source and the rollback site — and nothing reads them.
-moyu-side notes and the trade-offs are in
-`docs/proj/community-comments-cutover.md`; the contract, the importer and the
-deployment order live in infra's `docs/community/`.
+The contract, the importer and the deployment order live in infra's
+`docs/community/`.
 
 - **The community tenant is `moyu`, and it is NOT `catalog_site`.** It comes from
   `oauth_clients.community_site` (empty falls back to `catalog_site`, which is
@@ -97,7 +106,7 @@ deployment order live in infra's `docs/community/`.
   `<resource.id>` (kind 2), no prefix. A game wall's anchor is also the catalog
   work id (铁律 3), which is what lets infra's `cmd/retire-merged-comments` sweep
   a wall a merge stranded.
-- `internal/community/anchor` is still the only place that decides what is
+- `internal/platform/community/anchor` is still the only place that decides what is
   moyu's, and an anchor it does not recognise is dropped from a feed rather than
   linked. That is not dead code under one tenant: `GET /posts` and
   `GET /search/posts` answer this site's threads **plus** every catalog-anchored
@@ -110,20 +119,27 @@ deployment order live in infra's `docs/community/`.
   because three sites called it to render a page it had minted 110,918 empty
   threads upstream by 2026-09-15. Read `GET /comments` (no thread until the first
   comment), write `POST /comments`.
+- A wall is read `roots_only` with `reply_preview`, so a page is top-level
+  comments and the rest of a root's replies come from
+  `GET /posts/{id}/replies`. `newest` and `top` cannot locate a post, so a
+  `#post-<id>` deep link reads the wall `oldest`-first. Pins (`comment.pin`) are
+  per site and at most 3 per wall, and `pinned_posts` repeats the pinned comments
+  that `posts` also carries.
 - **No local like mirror.** Every face that returns a post carries
   `reaction_count`, and `viewer_reacted` for the named viewer (`viewer_id` on a
   read, the acting `author_id` on `PATCH /posts/{id}`), and the like toggle
   answers the new count. The edit face answered 0 until infra cce5b4a8 and the
-  toggle carried no count until c12737ae; with the notification faces this build
-  needs a community at or past ea0baba4 (#219).
+  toggle carried no count until c12737ae. This build needs community 1.4.0
+  (infra #557) for the wall's sort / roots / pins, restore and edit mentions.
 - **Comment notifications are written by community, not by the write path.**
   Replies, mentions (`mention_user_ids` on `POST /comments`, at most 20), new
   comments on a followed wall and likes come out of community's outbox;
-  `internal/community/inbox` polls `GET /notifications/feed` every 20s into
+  `internal/platform/community/inbox` polls `GET /notifications/feed` every 20s into
   `user_message` (upsert on `community_notification_id`, migration 041) and
   forwards the reads users make. Writing a reply / mention / like notice locally
-  again sends every one twice. The one local exception is a mention an *edit*
-  adds, which community does not notify.
+  again sends every one twice. That includes a mention an edit adds: since
+  community 1.4.0 `PATCH /posts/{id}` takes every mention in the edited body
+  and notifies only the users that post has not mentioned before.
 - **Following a wall is an anchor subscription** (`POST /anchors/notification`),
   so a wall can be followed before its first comment. Unfollow is level 1
   (normal), never 0: muted also drops the replies and mentions addressed to the
@@ -150,7 +166,9 @@ deployment order live in infra's `docs/community/`.
 
 ## This Repo's Key Points
 
-- **Minimal post-migration auth**: no local login / 2FA, **issues no tokens** (identity belongs entirely to OAuth, this service only verifies signatures). The session itself is a **BFF opaque session** (`moyu_session` cookie + Redis storing the OAuth token, see `internal/middleware/auth.go`), with **90-day sliding renewal** (active users no longer get logged out every week) — for the model and the 2026-06 fix see `docs/proj/session-lifetime.md`.
-- **Staff powers are permissions, not roles.** Every moderator/admin power is a key in `apps/api/pkg/perm` (catalog + per-role baseline); routes use `middleware.RequirePermission`, handlers `middleware.Can`, the frontend `usePermissions().can()`. Admins adjust roles and individual users at `/admin/permission` (`role_permission_override` / `user_permission_override`, audited in `permission_change`, other instances converge within 60s). A new staff power adds a catalog key with its baseline; `middleware.IsModerator` / `IsAdmin` / `RequireRole` for a gate fails the `staff-power-through-permission` ast-grep rule.
+- **Minimal post-migration auth**: no local login / 2FA, **issues no tokens** (identity belongs entirely to OAuth, this service only verifies signatures). The session itself is a **BFF opaque session** (`moyu_session` cookie + Redis storing the OAuth token, see `internal/middleware/auth.go`), with **90-day sliding renewal** (active users no longer get logged out every week).
+- **Staff powers are permissions, not roles.** Every moderator/admin power is a key in `apps/api/pkg/perm` (catalog + per-role baseline); routes use `.Need(perm.X)`, handlers `middleware.Can`, the frontend `usePermissions().can()`. Admins adjust roles and individual users at `/admin/permission` (`role_permission_override` / `user_permission_override`, audited in `permission_change`, other instances converge within 60s). A new staff power adds a catalog key with its baseline; `middleware.IsAdmin` for a gate fails the `staff-power-through-permission` ast-grep rule.
+- **Configuration is read once, in `pkg/config.Load`, as environment > config store > code default.** The store is `config_secret` (migration 060), sealed with `KUN_CONFIG_KEK`, edited at `/admin/setting` (环境变量与密钥), which also lists every variable the API read, where it came from, and any variable in the container nothing reads. Service paths may not call `os.Getenv` (`pkg/config/getenv_scan_test.go`). Defaults follow the deployment: under `KUN_SERVER_MODE=prod` they are production's topology and domains (pinned by `TestProdDefaultsAreTheDeployment`), and the web image takes production's public values from `nuxt.config.ts` `$production`, so the production compose file carries only the mode, the bootstrap pair and `KUN_ACTIVITY_PUSH_ENABLED`; a value equal to its default does not belong there. image, artifact, community and trust always use the OAuth client pair. A value an admin should change without a redeploy is a `site_setting` row, not a variable: the DLsite template and coupon page, and the per-role upload tiers (`upload_tiers`, read through `upload.TierStore`; the frontend asks `GET /upload/quota` instead of copying them). A stored variable takes effect on the next restart; `cmd/config-secrets import` copies a running container's environment into the store (usage in its package comment).
+- **AI 帮找 is infra's assistant, not this site's.** `/api/v1/agent/*` relays to it under the reader's own token (`internal/platform/agent`, sharing `internal/infrastructure/relay` with 私信), and moyu stores no conversation. Its entrances follow infra's `agent.enabled` for this site, read from OAuth's `/settings` every minute. In return `internal/platform/agent/tools` lends it read-only MCP tools over moyu's patches on a listener of its own (`:5216`): it answers whoever presents a user token, so it is exposed on the internal network and never published.
 - `docs/{oauth,image_service,artifact}/` are infra mirrors (including `image_service/03-api-design.md` — its early implementation corrections have been folded back into the infra source, and as of 2026-06 it is no longer a variant). To change them, change them in infra and then `docs:sync`; **do not touch the copies here**.
-- **Database schema changes must come with a migration reminder**: this repo's schema goes through `apps/api/migrations/NNN_*.up.sql` (idempotent, `IF NOT EXISTS`) plus a bundled migrate runner, and **does not run AutoMigrate on startup**. Whenever you add a migration file / change a table structure, **at the end of the task you must explicitly tell the user: whether a migration needs to be run in production, and which command to run**. Skipping it → live code reads a column that does not exist → silent failure (cf. the 2026-06 infra moemoepoint granting incident: a single missing column caused the whole site to be unable to receive moemoepoint for ~29h).
+- **Database schema changes must come with a migration reminder**: this repo's schema goes through `apps/api/migrations/NNN_*.sql` (goose, embedded in the `migrate` binary), and **the server never migrates on startup**. Whenever you add a migration file / change a table structure, **at the end of the task you must explicitly tell the user: whether a migration needs to be run in production, and which command to run**. Skipping it → live code reads a column that does not exist → silent failure (cf. the 2026-06 infra moemoepoint granting incident: a single missing column caused the whole site to be unable to receive moemoepoint for ~29h).

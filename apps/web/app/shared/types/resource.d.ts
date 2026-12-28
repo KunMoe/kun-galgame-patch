@@ -1,4 +1,4 @@
-// Matches apps/api/internal/patch/model/model.go PatchResource.
+// Matches apps/api/internal/platform/patch/model/model.go PatchResource.
 interface PatchResource {
   id: number
   storage: string
@@ -40,7 +40,7 @@ interface PatchResource {
   created: string
   // `update_time` is the canonical 更改时间: creation time on insert, bumped
   // to now() only on a real re-edit (matches next-api update_time: new Date()).
-  // `updated` is gorm autoUpdateTime — bumps on ANY row write (incl.
+  // `updated` bumps on ANY row write (incl.
   // download/like increments), so it is NOT a reliable edit timestamp.
   update_time?: Date | string
   updated: string
@@ -80,4 +80,22 @@ interface PatchResourceDetail {
   // Other resources of the same patch; topped up with random popular ones
   // from other patches when the same patch has < 5 (mirrors next-web).
   recommendations: PatchResource[]
+}
+
+// GET /upload/quota: the reader's own tier in bytes; daily_limit -1 = unlimited.
+interface UploadQuota {
+  max_file_size: number
+  daily_limit: number
+  used_today: number
+}
+
+// /admin/setting/upload, in whole GiB; daily_gib 0 = unlimited.
+interface UploadTierSetting {
+  max_file_gib: number
+  daily_gib: number
+}
+
+interface AdminUploadTiers {
+  tiers: Record<'user' | 'creator' | 'moderator' | 'admin', UploadTierSetting>
+  max_file_cap_gib: number
 }

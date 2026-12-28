@@ -1,6 +1,6 @@
 #
 # Parametric build for moyu's PURE-GO binaries: the HTTP server (cmd/server)
-# and the one-off cmd/migrate / sync-moemoepoint / remap-patch-ids / etc. tools.
+# and cmd/migrate. docker/tools.Dockerfile bundles the rest.
 #
 # moyu has NO cgo dependencies (pgx + disintegration/imaging are pure Go), so
 # every binary is a CGO_ENABLED=0 static binary on distroless — there is no
@@ -10,7 +10,7 @@
 #   docker build -f docker/go.Dockerfile --build-arg CMD=migrate -t moyu/migrate .
 #
 # Build context MUST be the repo root.
-ARG GO_VERSION=1.26
+ARG GO_VERSION=1.27
 
 # ---- build ----
 FROM golang:${GO_VERSION}-trixie AS build
@@ -30,15 +30,5 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
 # HEALTHCHECK, since distroless has no shell/wget. Ports live in compose.
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/app /app
-# cmd/migrate reads SQL from /migrations at runtime. Its -path defaults to the
-# RELATIVE "migrations", so the runtime CWD matters — and distroless :nonroot
-# sets WORKDIR=/home/nonroot, which would make the default resolve to a MISSING
-# /home/nonroot/migrations → filepath.Glob returns empty (no error) → the tool
-# silently applies ZERO migrations ("没有待执行的迁移"). `WORKDIR /` below fixes
-# the default; compose also passes `-path /migrations` explicitly as a backstop.
-COPY apps/api/migrations /migrations
-# Override distroless :nonroot's WORKDIR=/home/nonroot so cmd/migrate's default
-# relative -path "migrations" resolves to the baked /migrations (see above).
-WORKDIR /
 USER nonroot:nonroot
 ENTRYPOINT ["/app"]

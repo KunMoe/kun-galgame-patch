@@ -59,7 +59,7 @@ export const useApi = () => {
   // every request, per docs/galgame_wiki/00-handbook §16. We append it
   // here (not via header) because wiki's spec explicitly forbids custom
   // headers / JSON-as-header for the NSFW gate. Endpoints that don't care
-  // about content_limit ignore the extra query — Fiber doesn't 400 on
+  // about content_limit ignore the extra query — the API doesn't 400 on
   // unknown params, and the moyu backend only reads it where applicable.
   //
   // Resolution priority (first match wins):

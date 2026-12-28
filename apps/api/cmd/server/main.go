@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log"
 	"log/slog"
 	"net/http"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -19,49 +18,54 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// Docker follows SIGTERM with SIGKILL after ten seconds.
+const shutdownTimeout = 8 * time.Second
+
 func main() {
 	_ = godotenv.Load()
 
-	logger.Init(os.Getenv("KUN_SERVER_MODE"))
-	cfg := config.Load()
+	// The container healthcheck runs this binary every 10s; probing before Load
+	// keeps it from opening a database connection to read the config store.
+	health.MaybeProbe(config.Env("KUN_SERVER_PORT", "5214"), "/healthz")
 
-	health.MaybeProbe(cfg.Server.Port, "/healthz")
+	cfg := config.Load()
+	logger.Init(cfg.Server.Mode)
 
 	application := app.New(cfg)
-	application.RegisterRoutes()
+	server := &http.Server{
+		Addr:              ":" + cfg.Server.Port,
+		Handler:           application.Handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    32 << 10,
+	}
 
+	server.RegisterOnShutdown(application.CloseStreams)
+	agentTools := &http.Server{Addr: cfg.Agent.MCPAddr, Handler: application.AgentTools, ReadHeaderTimeout: 10 * time.Second}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	go func() {
-		addr := fmt.Sprintf(":%s", cfg.Server.Port)
-		log.Printf("Server starting on %s", addr)
-		if err := application.Fiber.Listen(addr); err != nil {
+		log.Printf("Server starting on %s", server.Addr)
+		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("Failed to start server: %v", err)
 		}
 	}()
-
-	var mcp *http.Server
-	if addr := cfg.Agent.MCPAddr; addr != "" {
-		mcp = &http.Server{Addr: addr, Handler: application.AgentMCP, ReadHeaderTimeout: 10 * time.Second}
-		go func() {
-			slog.Info("agent MCP listening", "addr", addr)
-			if err := mcp.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				slog.Error("agent MCP stopped; the assistant answers without moyu's tools", "error", err)
-			}
-		}()
-	}
-
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	go func() {
+		slog.Info("agent tools listening", "addr", agentTools.Addr)
+		if err := agentTools.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("agent tools stopped; the assistant answers without them", "error", err)
+		}
+	}()
+	<-ctx.Done()
 
 	log.Println("Shutting down server...")
-	if mcp != nil {
-		_ = mcp.Shutdown(context.Background())
-	}
-	if err := application.Fiber.ShutdownWithContext(context.Background()); err != nil {
+	drain, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(drain); err != nil {
 		log.Printf("Server forced to shutdown: %v", err)
 	}
-	if application.CronStop != nil {
-		application.CronStop()
-	}
+	_ = agentTools.Shutdown(drain)
+	application.Close()
 	log.Println("Server exited")
 }

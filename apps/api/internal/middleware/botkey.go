@@ -7,16 +7,19 @@ import (
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
 
-	"github.com/gofiber/fiber/v3"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 )
 
-func BotKey(key string) fiber.Handler {
-	return func(c fiber.Ctx) error {
-		scheme, token, ok := strings.Cut(c.Get("Authorization"), " ")
+func BotKey(key string) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		scheme, token, ok := strings.Cut(ctx.Header("Authorization"), " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" ||
 			subtle.ConstantTimeCompare([]byte(token), []byte(key)) != 1 {
-			return response.Error(c, errors.ErrUnauthorized())
+			_, w := humago.Unwrap(ctx)
+			response.Write(w, errors.ErrUnauthorized())
+			return
 		}
-		return c.Next()
+		next(ctx)
 	}
 }

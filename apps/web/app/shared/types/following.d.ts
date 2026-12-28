@@ -1,4 +1,4 @@
-// Mirrors apps/api/internal/community/following (Item / Group / Page / ItemPage)
+// Mirrors apps/api/internal/platform/community/following (Item / Group / Page / ItemPage)
 // and communityclient.ActivitySetting.
 interface FollowingActivityItem {
   id: number

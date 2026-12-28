@@ -19,6 +19,7 @@ const (
 
 	CommentEditAny   Permission = "comment.edit_any"
 	CommentDeleteAny Permission = "comment.delete_any"
+	CommentPin       Permission = "comment.pin"
 	RatingDeleteAny  Permission = "rating.delete_any"
 
 	ChatRoomCreate       Permission = "chat.room_create"
@@ -77,7 +78,8 @@ var catalog = []Entry{
 	{GalgamePublishRestricted, GroupPatch, "限制期间发布游戏", "网站开启「仅创作者可发布」时仍可发布新游戏", false},
 
 	{CommentEditAny, GroupComment, "编辑他人评论", "修改任何人的评论，会通知作者并记录原因", false},
-	{CommentDeleteAny, GroupComment, "删除他人评论", "删除任何人的评论，会通知作者并记录原因", true},
+	{CommentDeleteAny, GroupComment, "删除他人评论", "删除任何人的评论，会通知作者并记录原因；也可恢复被管理员或审核移除的评论", true},
+	{CommentPin, GroupComment, "置顶评论", "在评论区置顶一级评论，每个评论区最多 3 条", false},
 	{RatingDeleteAny, GroupComment, "删除他人评分", "删除任何人的游戏评分；评分在所有 NextMoe 站点同步删除，还需中央账号持有 catalog.rating.moderate", true},
 
 	{ChatRoomCreate, GroupChat, "创建群聊", "创建新的群聊房间", false},
@@ -86,7 +88,7 @@ var catalog = []Entry{
 	{AdminAccess, GroupAdmin, "进入管理后台", "查看数据概览、管理日志、资源 / 评论 / 游戏列表、孤儿补丁与合并记录", false},
 	{TrustReview, GroupAdmin, "处理举报审核", "领取并裁决举报审核队列中的条目", false},
 	{DocManage, GroupAdmin, "管理文档", "创建、编辑、删除站点文档", false},
-	{SettingManage, GroupAdmin, "修改网站设置", "修改全站开关，例如「仅创作者可发布」", true},
+	{SettingManage, GroupAdmin, "修改网站设置", "修改全站开关与 DLsite 购买入口；查看并修改配置中心里的环境变量与密钥", true},
 	{CatalogMergeUndo, GroupAdmin, "撤销游戏合并", "把已合并的游戏页拆回原状", true},
 	{UserPurge, GroupAdmin, "清除用户", "不可恢复地删除一名用户在本站的全部内容", true},
 	{PermissionManage, GroupAdmin, "管理权限", "调整低于自己的角色与用户的权限；只能授予或撤销自己持有的权限", true},
@@ -105,7 +107,7 @@ var Roles = []string{"creator", "moderator", "admin", RoleRen}
 var moderatorBaseline = []Permission{
 	ResourceEditAny, ResourceDeleteAny, ResourceDisableAny, ResourceReorder,
 	PatchEditAny, GalgamePublishRestricted,
-	CommentEditAny, CommentDeleteAny,
+	CommentEditAny, CommentDeleteAny, CommentPin,
 	ChatMessageDeleteAny,
 	AdminAccess, TrustReview, DocManage,
 }

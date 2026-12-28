@@ -34,7 +34,7 @@ const loaded = ref<GalgameWorkRecord | null>(null)
 
 const status = ref<KunRatingPlayState | ''>('')
 const hours = ref<number | null>(null)
-const loadedHours = ref<number | null>(null)
+const mins = ref<number | null>(null)
 
 const overall = ref(0)
 const recommend = ref<KunRatingRecommend>('neutral')
@@ -85,12 +85,8 @@ const stateOptions = computed(() =>
     : KUN_RATING_PLAY_STATE_OPTIONS
 )
 
-// The field shows hours to one decimal; an untouched field sends the minutes
-// it was filled from, or every save would round the reader's playtime.
 const minutes = computed(() =>
-  hours.value === loadedHours.value
-    ? (loaded.value?.minutes ?? 0)
-    : Math.round((hours.value ?? 0) * 60)
+  Math.round((hours.value ?? 0) * 60 + (mins.value ?? 0))
 )
 
 const fillRating = (r: GalgameRating | null) => {
@@ -108,9 +104,8 @@ const fill = (record: GalgameWorkRecord) => {
   status.value = known.some((o) => o.value === record.play_state)
     ? (record.play_state as KunRatingPlayState)
     : ''
-  hours.value =
-    record.minutes > 0 ? Math.round((record.minutes / 60) * 10) / 10 : null
-  loadedHours.value = hours.value
+  hours.value = record.minutes > 0 ? Math.floor(record.minutes / 60) : null
+  mins.value = record.minutes > 0 ? record.minutes % 60 : null
   fillRating(record.rating)
 }
 
@@ -380,17 +375,35 @@ const deleteRating = async () => {
             aria-label="游玩状态"
             class-name="flex-wrap"
           />
-          <KunNumberInput
-            v-if="!isWish"
-            v-model="hours"
-            label="游玩时长（小时，可选）"
-            description="显示的是你在所有 NextMoe 应用里记录过的最长时长，保存后作为本站的记录"
-            :min="0"
-            :max="KUN_PLAYTIME_HOURS_MAX"
-            :step="0.5"
-            :precision="1"
-            placeholder="例如 12.5"
-          />
+          <div v-if="!isWish" class="space-y-1.5">
+            <span class="text-default-600 text-sm">游玩时长（可选）</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="w-36">
+                <KunNumberInput
+                  v-model="hours"
+                  aria-label="游玩时长的小时数"
+                  :min="0"
+                  :max="KUN_PLAYTIME_HOURS_MAX"
+                  :precision="0"
+                />
+              </div>
+              <span class="text-sm">小时</span>
+              <div class="w-32">
+                <KunNumberInput
+                  v-model="mins"
+                  aria-label="游玩时长的分钟数"
+                  :min="0"
+                  :max="59"
+                  :precision="0"
+                />
+              </div>
+              <span class="text-sm">分钟</span>
+            </div>
+            <p class="text-default-500 text-sm">
+              显示的是你在所有 NextMoe
+              应用里记录过的最长时长，保存后作为本站的记录
+            </p>
+          </div>
         </div>
 
         <div

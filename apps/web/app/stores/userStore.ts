@@ -11,8 +11,8 @@ import type { KunNsfwStance } from '~/stores/settingStore'
 export interface UserState {
   // DB PK (Prisma user.id == Go MeResponse.id) — matches /user/:id,
   // /ranking/user, and @kungal/ui-core's KunUser. The legacy `uid` transport
-  // label was hard-cut to `id` everywhere (JWT claim, URL routes, Fiber
-  // session JSON). See apps/api/internal/auth/dto/dto.go.
+  // label was hard-cut to `id` everywhere (JWT claim, URL routes, API
+  // session JSON). See apps/api/internal/platform/auth/dto/dto.go.
   id: number
   // OAuth subject UUID (MeResponse.sub). Stable per identity and used as the
   // `login_hint` when switching back to this account. See useKnownAccounts.
@@ -126,7 +126,7 @@ export const useUserStore = defineStore('user', {
   },
   getters: {
     isLoggedIn: (state) => state.user.id > 0 && !!state.user.name,
-    // OAuth role mapping (see docs/user-migration/02-data-mapping.md §7):
+    // OAuth role mapping:
     //   moyu super-admin -> "admin"
     //   moyu/kungal admin -> "moderator"
     // The backend's middleware.RequireRole("admin", "moderator") matches the
@@ -149,7 +149,7 @@ export const useUserStore = defineStore('user', {
       )
     },
     // `creator` is OAuth's trusted-publisher tier (wiki direct-publish), and on
-    // moyu it also shares the moderator upload allowance (5GB / 100GB daily).
+    // moyu it also carries a larger daily upload allowance (300GB a day).
     // It is NOT a moderation role, so it is deliberately separate from
     // isModerator (no admin-panel / mod-action access).
     isCreator: (state) => effectiveRoles(state.user).includes('creator'),

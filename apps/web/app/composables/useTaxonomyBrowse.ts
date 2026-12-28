@@ -3,7 +3,7 @@
 //
 // Both calls go through OUR backend proxy (/api/v1/...), which composes the
 // page from the catalog and relays {code,message,data} (see
-// internal/patch/handler/taxonomy_proxy.go).
+// internal/platform/patch/handler/taxonomy_proxy.go).
 
 // BrowseTag / BrowseOfficial are the PUBLIC taxonomy pages' entities. Their ids
 // are CATALOG ids since wave A2-2 (P2 / R1).

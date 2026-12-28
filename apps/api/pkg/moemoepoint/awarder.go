@@ -6,19 +6,22 @@ import (
 	"log/slog"
 
 	"kun-galgame-patch-api/pkg/upstream"
-
-	"gorm.io/gorm"
 )
 
 var errNotConfigured = errors.New("moemoepoint client is not configured")
 
-type Awarder struct {
-	client *Client
-	db     *gorm.DB
+// BalanceCache is the local column that mirrors what OAuth last answered.
+type BalanceCache interface {
+	SetMoemoepoint(ctx context.Context, userID, balance int) error
 }
 
-func NewAwarder(client *Client, db *gorm.DB) *Awarder {
-	return &Awarder{client: client, db: db}
+type Awarder struct {
+	client *Client
+	cached BalanceCache
+}
+
+func NewAwarder(client *Client, cached BalanceCache) *Awarder {
+	return &Awarder{client: client, cached: cached}
 }
 
 func (a *Awarder) Award(ctx context.Context, userID, delta int, reason, ref, idemKey string) {
@@ -71,10 +74,8 @@ func (a *Awarder) Balance(ctx context.Context, userID int) (int, error) {
 	return balance, nil
 }
 
-// OAuth owns the balance; this local column only mirrors what it last answered.
 func (a *Awarder) cache(ctx context.Context, userID, balance int) {
-	if err := a.db.WithContext(ctx).
-		Exec(`UPDATE "user" SET moemoepoint = ? WHERE id = ? AND moemoepoint <> ?`, balance, userID, balance).Error; err != nil {
+	if err := a.cached.SetMoemoepoint(ctx, userID, balance); err != nil {
 		slog.Warn("moemoepoint cache sync failed",
 			"user_id", userID, "balance", balance, "error", err)
 	}

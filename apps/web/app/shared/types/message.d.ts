@@ -1,4 +1,4 @@
-// GET /api/v1/message — see apps/api/internal/user/model UserMessage.
+// GET /api/v1/message — see apps/api/internal/platform/user/model UserMessage.
 interface Message {
   id: number
   type: string

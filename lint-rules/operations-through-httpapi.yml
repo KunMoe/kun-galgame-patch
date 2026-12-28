@@ -1,0 +1,13 @@
+id: operations-through-httpapi
+language: go
+severity: error
+message: >-
+  Register operations with httpapi.Get / Post / Handle. huma.Register skips the
+  envelope, the error mapping and the check that huma can read every input field.
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: ^huma\.(Register|AutoRegister|Get|Post|Put|Patch|Delete)$
+ignores:
+  - apps/api/internal/infrastructure/httpapi/**

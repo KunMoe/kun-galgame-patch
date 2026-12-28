@@ -1,4 +1,4 @@
-.PHONY: dev build start test vet format tidy clean migrate migrate-up migrate-down
+.PHONY: dev build start test vet format tidy clean migrate-up migrate-down migrate-status generate
 
 # Development with hot-reload (requires: go install github.com/air-verse/air@latest)
 dev:
@@ -32,17 +32,23 @@ tidy:
 clean:
 	rm -rf ./build ./tmp
 
-# Run all pending migrations (interactive confirmation)
+# Apply every pending migration
 migrate-up:
-	go run ./cmd/migrate -dir=up
+	go run ./cmd/migrate up
 
-# Roll back the last migration (interactive confirmation)
+# Roll back the last migration
 migrate-down:
-	go run ./cmd/migrate -dir=down -step=1
+	go run ./cmd/migrate down
 
-# Generic passthrough: `make migrate ARGS="-only=001 -yes"`
-migrate:
-	go run ./cmd/migrate $(ARGS)
+# List the migrations and when each was applied
+migrate-status:
+	go run ./cmd/migrate status
+
+# Regenerate the sqlc packages after changing a query or a migration, and the
+# OpenAPI document after changing an operation
+generate:
+	go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.32.0 generate
+	go run ./cmd/openapi > openapi/site.yaml.tmp && mv openapi/site.yaml.tmp openapi/site.yaml
 
 # Update dependencies
 update:

@@ -1,0 +1,145 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	stderrors "errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
+	"kun-galgame-patch-api/internal/testutil"
+
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/patch/model"
+	"kun-galgame-patch-api/internal/platform/patch/repository"
+	"kun-galgame-patch-api/internal/platform/patch/service"
+	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	deletedUser   = 1499999921
+	stampedPage   = 1499999921
+	unstampedPage = 1499999922
+	missingWork   = 1499999923
+)
+
+// Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
+// 051, with `go test -count=1 -p 1`.
+func deletedWorkApp(t *testing.T) *testutil.TestApp {
+	app, _, _ := deletedWorkFixture(t)
+	return app
+}
+
+func deletedWorkFixture(t *testing.T) (*testutil.TestApp, *service.PatchService, *pgxpool.Pool) {
+	t.Helper()
+	db := testdb.Open(t)
+	clean := func() {
+		testdb.Exec(t, db, `DELETE FROM patch WHERE id BETWEEN $1 AND $2`, stampedPage, missingWork)
+		testdb.Exec(t, db, `DELETE FROM "user" WHERE id = $1`, deletedUser)
+	}
+	clean()
+	t.Cleanup(clean)
+	for _, q := range []string{
+		`INSERT INTO "user" (id, updated) VALUES (1499999921, now())`,
+		`INSERT INTO patch (id, vndb_id, user_id, updated, catalog_deleted_at, catalog_deleted_reason)
+			VALUES (1499999921, 'v-deleted-1', 1499999921, now(), '2026-10-23T08:00:00Z', 'out_of_scope')`,
+		`INSERT INTO patch (id, vndb_id, user_id, updated) VALUES (1499999922, 'v-deleted-2', 1499999921, now())`,
+	} {
+		testdb.Exec(t, db, q)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/catalog/works":
+			_, _ = io.WriteString(w, `{"object":"list","items":[]}`)
+		case "/v2/catalog/works/" + strconv.Itoa(unstampedPage):
+			catalogv2test.Problem(w, r, "ENTITY_DELETED", "work was deleted.", map[string]any{
+				"object": "work", "deleted_reason": "spam_or_test", "deleted_at": "2026-10-23T09:00:00Z",
+			})
+		default:
+			catalogv2test.Problem(w, r, "NOT_FOUND", "No work with this id.", nil)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	gal := galgameClient.NewWithKey(srv.URL, appKey)
+	svc := service.New(repository.New(db), nil, messageRepo.New(db), nil, gal, nil, nil, nil, nil)
+	h := New(svc, gal, nil, nil, nil)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
+	return app, svc, db
+}
+
+type gamePageAnswer struct {
+	status int
+	Code   int `json:"code"`
+	Data   struct {
+		DeletedReason string `json:"deleted_reason"`
+		DeletedAt     string `json:"deleted_at"`
+	} `json:"data"`
+}
+
+func getGamePage(t *testing.T, app *testutil.TestApp, id int) gamePageAnswer {
+	t.Helper()
+	resp := app.Test(httptest.NewRequest(http.MethodGet, "/patch/"+strconv.Itoa(id), nil))
+	defer resp.Body.Close()
+	var out gamePageAnswer
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	out.status = resp.StatusCode
+	return out
+}
+
+func TestADeletedWorkSaysSoInsteadOfNotFound(t *testing.T) {
+	app := deletedWorkApp(t)
+
+	t.Run("a page the mirror stamped answers from its own row", func(t *testing.T) {
+		got := getGamePage(t, app, stampedPage)
+		if got.status != http.StatusGone || got.Code != 41001 ||
+			got.Data.DeletedReason != "out_of_scope" || got.Data.DeletedAt != "2026-10-23T08:00:00Z" {
+			t.Fatalf("answer = %+v", got)
+		}
+	})
+
+	t.Run("a page the mirror has not reached asks catalog", func(t *testing.T) {
+		got := getGamePage(t, app, unstampedPage)
+		if got.status != http.StatusGone || got.Code != 41001 || got.Data.DeletedReason != "spam_or_test" {
+			t.Fatalf("answer = %+v", got)
+		}
+	})
+
+	t.Run("a work catalog never had is still a plain 404", func(t *testing.T) {
+		got := getGamePage(t, app, missingWork)
+		if got.status != http.StatusNotFound || got.Code != 40400 {
+			t.Fatalf("answer = %+v", got)
+		}
+	})
+}
+
+func TestADeletedWorkTakesNoNewResourceAndShowsNoHistory(t *testing.T) {
+	app, svc, db := deletedWorkFixture(t)
+
+	err := svc.CreateResource(context.Background(), &model.PatchResource{
+		GalgameID: stampedPage, Storage: "user", Content: "https://example.com/x",
+	}, deletedUser)
+	if !stderrors.Is(err, service.ErrWorkDeleted) {
+		t.Fatalf("CreateResource on a deleted work: %v", err)
+	}
+
+	var res int
+	testdb.Read(t, db, &res, `INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', $1, $2, now()) RETURNING id`,
+		deletedUser, stampedPage)
+	resp := app.Test(httptest.NewRequest(http.MethodGet,
+		"/patch/resource/"+strconv.Itoa(res)+"/revisions?page=1&limit=10", nil))
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("revisions of a deleted work's resource: HTTP %d, want 404", resp.StatusCode)
+	}
+}

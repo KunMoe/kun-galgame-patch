@@ -5,23 +5,16 @@ import (
 	"testing"
 	"time"
 
-	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/testutil"
-	"kun-galgame-patch-api/pkg/response"
 
-	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestRateLimit_AllowsWithinLimit(t *testing.T) {
 	ta := testutil.NewTestApp(t)
 
-	ta.App.Get("/limited",
-		middleware.RateLimit(ta.RDB, "test", 3, time.Minute),
-		func(c fiber.Ctx) error {
-			return c.JSON(response.Response{Code: 0, Message: "OK"})
-		},
-	)
+	httpapi.Get(ta.Limit("test", 3, time.Minute), "/limited", "", whoami)
 
 	for i := 0; i < 3; i++ {
 		resp := ta.Request(t, http.MethodGet, "/limited", "", "")
@@ -32,12 +25,7 @@ func TestRateLimit_AllowsWithinLimit(t *testing.T) {
 func TestRateLimit_BlocksOverLimit(t *testing.T) {
 	ta := testutil.NewTestApp(t)
 
-	ta.App.Get("/limited",
-		middleware.RateLimit(ta.RDB, "test2", 2, time.Minute),
-		func(c fiber.Ctx) error {
-			return c.JSON(response.Response{Code: 0, Message: "OK"})
-		},
-	)
+	httpapi.Get(ta.Limit("test2", 2, time.Minute), "/limited", "", whoami)
 
 	ta.Request(t, http.MethodGet, "/limited", "", "")
 	ta.Request(t, http.MethodGet, "/limited", "", "")
@@ -51,13 +39,8 @@ func TestRateLimit_BlocksOverLimit(t *testing.T) {
 
 func TestRateLimit_AKeyWithoutExpiryHeals(t *testing.T) {
 	ta := testutil.NewTestApp(t)
-	ta.App.Get("/limited",
-		middleware.RateLimit(ta.RDB, "test3", 2, time.Minute),
-		func(c fiber.Ctx) error {
-			return c.JSON(response.Response{Code: 0, Message: "OK"})
-		},
-	)
-	key := "ratelimit:test3:ip:0.0.0.0"
+	httpapi.Get(ta.Limit("test3", 2, time.Minute), "/limited", "", whoami)
+	key := "ratelimit:test3:ip:192.0.2.1"
 	assert.NoError(t, ta.MR.Set(key, "1429391"))
 
 	resp := ta.Request(t, http.MethodGet, "/limited", "", "")
@@ -71,13 +54,8 @@ func TestRateLimit_AKeyWithoutExpiryHeals(t *testing.T) {
 
 func TestRateLimit_LaterHitsDoNotExtendTheWindow(t *testing.T) {
 	ta := testutil.NewTestApp(t)
-	ta.App.Get("/limited",
-		middleware.RateLimit(ta.RDB, "test4", 5, time.Minute),
-		func(c fiber.Ctx) error {
-			return c.JSON(response.Response{Code: 0, Message: "OK"})
-		},
-	)
-	key := "ratelimit:test4:ip:0.0.0.0"
+	httpapi.Get(ta.Limit("test4", 5, time.Minute), "/limited", "", whoami)
+	key := "ratelimit:test4:ip:192.0.2.1"
 	ta.Request(t, http.MethodGet, "/limited", "", "")
 	ta.MR.FastForward(40 * time.Second)
 	ta.Request(t, http.MethodGet, "/limited", "", "")

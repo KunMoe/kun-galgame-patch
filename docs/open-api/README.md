@@ -2,6 +2,8 @@
 
 moyu 在 NextMoe 开发者平台上的公开只读面。**代码、契约、网关标签都已在本仓**；线上还没生效——compose-only 改动不触发 Dokploy 重部署，要点一次 Deploy，然后冒烟（§4）。
 
+站内 `/api/v1` 的 OpenAPI 文档不在这里：它由代码生成，在 `apps/api/openapi/site.yaml`（`make generate`）。本面相反，是先写契约后写代码，因为第三方照着它的文字接入。
+
 | 文件 | 内容 |
 |---|---|
 | [moyu-openapi.yaml](./moyu-openapi.yaml) | 面的 OpenAPI 3.1 契约（6 op，`redocly lint` 0 warning） |
@@ -46,7 +48,7 @@ GET /v2/moyu/patches?refs=vndb:v65869,catalog:61311,vndb:v-nope
 - 缓存头逐字沿用 catalog `/v2` 公开档：`public, max-age=300, s-maxage=1800, stale-while-revalidate=3600` + ETag/304（file 路由除外，见 §1）
 - `limit > 100` 报 `LIMIT_TOO_LARGE` 而**不静默截断**——被截断的页会让调用方以为自己读完了
 
-站内 `/api/v1` 不受影响，仍是 `{code,message,data}` 信封 + cookie 会话；`globalErrorHandler` 按路径分流，两套错误语言互不干扰。
+站内 `/api/v1` 不受影响，仍是 `{code,message,data}` 信封 + cookie 会话；`internal/app/router.go` 的 `refuse` 按路径分流，两套错误语言互不干扰。
 
 ## 4. 还差的接线
 
@@ -104,6 +106,6 @@ CORS 白名单（18 个合作方域名）和 Nitro 代理都保留：合作方�
 两道闸：
 
 - **写入侧**：用户发布或编辑资源时，`type` / `language` / `platform` 按同一套词表校验，`storage` 只收 `s3` / `user`。此前只校验了个数，响应里声明的枚举只是碰巧成立。2026-09-19 实测线上全部数据都落在词表内。
-- **spec 与解析器**：`internal/face/service/spec_test.go` 读这份 YAML，比对三套词表、`sort`、各操作的 `include`，以及 `FieldError.parameter` 与实际声明的参数集合。spec 是手写的，任何一边单独加值都会让这个测试红。
+- **spec 与解析器**：`internal/platform/face/service/spec_test.go` 读这份 YAML，比对三套词表、`sort`、各操作的 `include`，以及 `FieldError.parameter` 与实际声明的参数集合。spec 是手写的，任何一边单独加值都会让这个测试红。
 
 infra 侧：门户 `apps/developer/scripts/sync-specs.mjs` 的 `buildParams` 只读参数 schema 顶层的 `enum`，数组参数要读 `items.enum`，并解开 `items.$ref`，否则参考页上这几个参数只显示 `array`，看不到取值。

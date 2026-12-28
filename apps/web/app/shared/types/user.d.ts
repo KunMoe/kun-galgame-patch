@@ -1,5 +1,5 @@
 // Backend returns flat snake_case counts (not a nested _count wrapper).
-// See apps/api/internal/user/dto/dto.go UserInfoResponse.
+// See apps/api/internal/platform/user/dto/dto.go UserInfoResponse.
 //
 // `roles` is the OAuth-side role set for the profile being viewed. Per-site
 // numeric `role` / `status` / `email` were dropped in the OAuth migration --
@@ -26,7 +26,7 @@ interface UserInfo {
   follow_notify: 'all' | 'feed' | null
 }
 
-// PatchSummary mirrors apps/api/internal/patch/model.PatchSummary -- the
+// PatchSummary mirrors apps/api/internal/platform/patch/model.PatchSummary -- the
 // nested {id, vndb_id, banner, name: KunLanguage} object filled by the
 // backend enricher via Wiki /galgame/batch.
 interface PatchSummary {
