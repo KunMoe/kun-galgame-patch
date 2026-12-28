@@ -172,7 +172,7 @@ type folderPage struct {
 type folderDetailInput struct {
 	httpapi.PathID64
 	filter.Audience
-	Page  int `query:"page" default:"1" minimum:"1"`
+	Page  int `query:"page" default:"1" minimum:"1" maximum:"1000000"`
 	Limit int `query:"limit" default:"24" minimum:"1" maximum:"24"`
 }
 

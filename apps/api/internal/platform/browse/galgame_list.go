@@ -22,7 +22,7 @@ type GalgameListRequest struct {
 	SelectedType   string `query:"selected_type" required:"true" minLength:"1" maxLength:"107"`
 	SortField      string `query:"sort_field" required:"true" enum:"resource_update_time,created,view,download,release_date,popularity,updated"`
 	SortOrder      string `query:"sort_order" required:"true" enum:"asc,desc"`
-	Page           int    `query:"page" required:"true" minimum:"1"`
+	Page           int    `query:"page" required:"true" minimum:"1" maximum:"1000000"`
 	Limit          int    `query:"limit" required:"true" minimum:"1" maximum:"24"`
 	ReleasedFrom   string `query:"released_from"`
 	ReleasedTo     string `query:"released_to"`

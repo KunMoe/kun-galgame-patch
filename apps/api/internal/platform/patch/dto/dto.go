@@ -31,6 +31,6 @@ type PatchResourceUpdateRequest struct {
 }
 
 type ResourceFileHistoryRequest struct {
-	Page  int `query:"page" required:"true" minimum:"1"`
+	Page  int `query:"page" required:"true" minimum:"1" maximum:"1000000"`
 	Limit int `query:"limit" required:"true" minimum:"1" maximum:"30"`
 }

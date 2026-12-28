@@ -16,7 +16,7 @@ type SubmitReportResponse struct {
 type ListReviewItemsRequest struct {
 	Status int `query:"status" default:"-1"`
 	Source int `query:"source" default:"-1"`
-	Page   int `query:"page" default:"1" minimum:"1"`
+	Page   int `query:"page" default:"1" minimum:"1" maximum:"1000000"`
 	Limit  int `query:"limit" default:"30" minimum:"1" maximum:"200"`
 }
 

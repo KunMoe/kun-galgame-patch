@@ -8720,6 +8720,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -9132,6 +9133,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -9187,6 +9189,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -9242,6 +9245,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -9319,6 +9323,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -9489,6 +9494,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -9616,6 +9622,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -9799,6 +9806,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -10024,6 +10032,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -11762,6 +11771,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -11867,6 +11877,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -12768,6 +12779,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -12812,6 +12824,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -12923,6 +12936,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -13842,6 +13856,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -14733,6 +14748,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -14973,6 +14989,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -15154,6 +15171,7 @@ paths:
           required: true
           schema:
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -15350,6 +15368,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -15600,6 +15619,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -16204,6 +16224,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -16266,6 +16287,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -16637,6 +16659,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false
@@ -16699,6 +16722,7 @@ paths:
           schema:
             default: 1
             format: int64
+            maximum: 1000000
             minimum: 1
             type: integer
         - explode: false

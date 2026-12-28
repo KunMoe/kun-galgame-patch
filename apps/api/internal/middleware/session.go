@@ -179,6 +179,22 @@ func refreshOAuthToken(ctx context.Context, rdb *redis.Client, oauthCfg config.O
 	}
 	defer rdb.Del(context.WithoutCancel(ctx), lockKey)
 
+	// The session was read before the lock was won. Another request may have
+	// finished a refresh in between, and spending its old token again would have
+	// OAuth end the session.
+	fresh, err := readSession(ctx, rdb, sessionID)
+	if err != nil {
+		return err
+	}
+	if fresh.ID != session.ID {
+		return errSessionOwnerMismatch
+	}
+	rotated := fresh.OAuthExpiresAt > session.OAuthExpiresAt
+	*session = *fresh
+	if rotated {
+		return nil
+	}
+
 	tok, err := requestRefresh(ctx, oauthCfg, session.OAuthRefreshToken)
 	if e, ok := upstream.As(err); ok && e.Kind == upstream.Rejected {
 		slog.Warn("OAuth refused the refresh token; ending the session",

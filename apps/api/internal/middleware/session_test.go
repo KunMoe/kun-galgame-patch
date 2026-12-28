@@ -294,6 +294,24 @@ func TestRefreshDoesNotResurrectALoggedOutSession(t *testing.T) {
 	}
 }
 
+func TestALateWinnerDoesNotSpendATokenAlreadySpent(t *testing.T) {
+	fake := &tokenFake{status: http.StatusOK, body: tokenOK}
+	rig := newSessionRig(t, fake)
+	rig.putSession(t, "s1", expired())
+	read := rig.session(t, "s1")
+	late := *read
+	if err := refreshOAuthToken(t.Context(), rig.rdb, rig.cfg, "s1", read); err != nil {
+		t.Fatal(err)
+	}
+	fake.status, fake.body = http.StatusBadRequest, tokenInvalidGrant
+	if err := refreshOAuthToken(t.Context(), rig.rdb, rig.cfg, "s1", &late); err != nil {
+		t.Fatalf("late winner = %v; the session it lost the race for is still good", err)
+	}
+	if late.OAuthAccessToken != "new-access" || rig.session(t, "s1") == nil || fake.calls != 1 {
+		t.Errorf("token %q after %d calls to OAuth, want the first winner's and one call", late.OAuthAccessToken, fake.calls)
+	}
+}
+
 func TestContendedRefreshWaitsForTheWinner(t *testing.T) {
 	fake := &tokenFake{status: http.StatusOK, body: tokenOK}
 	rig := newSessionRig(t, fake)
