@@ -3,8 +3,6 @@ package upload
 import (
 	"context"
 	"testing"
-
-	"kun-galgame-patch-api/internal/constants"
 )
 
 type fakeSettings map[string]string
@@ -17,10 +15,10 @@ func (f fakeSettings) SetString(_ context.Context, key, value string, _ int) err
 
 func TestTierConvertsGiBAndUnlimited(t *testing.T) {
 	got := TierSetting{MaxFileGiB: 10, DailyGiB: 100}.tier()
-	if got.MaxFileSize != 10*oneGiBBytes || got.DailyLimit != 100*oneGiBBytes {
+	if got.MaxFileSize != 10*oneGiB || got.DailyLimit != 100*oneGiB {
 		t.Fatalf("tier = %+v", got)
 	}
-	if got := (TierSetting{MaxFileGiB: 20}).tier(); got.DailyLimit != constants.UnlimitedDailyUpload {
+	if got := (TierSetting{MaxFileGiB: 20}).tier(); got.DailyLimit != UnlimitedDailyUpload {
 		t.Fatalf("daily 0 must be unlimited, got %d", got.DailyLimit)
 	}
 }

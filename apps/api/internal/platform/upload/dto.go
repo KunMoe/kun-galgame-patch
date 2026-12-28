@@ -1,10 +1,10 @@
 package upload
 
 type InitRequest struct {
-	GalgameID int    `json:"galgame_id" validate:"required,min=1"`
-	FileName  string `json:"file_name" validate:"required,min=1,max=300"`
-	FileSize  int64  `json:"file_size" validate:"required,min=1"`
-	MimeType  string `json:"mime_type" validate:"max=100"`
+	GalgameID int    `json:"galgame_id" minimum:"1"`
+	FileName  string `json:"file_name" minLength:"1" maxLength:"300"`
+	FileSize  int64  `json:"file_size" minimum:"1"`
+	MimeType  string `json:"mime_type" required:"false" maxLength:"100"`
 }
 
 type PartURL struct {
@@ -22,14 +22,14 @@ type InitResponse struct {
 }
 
 type CompletedPart struct {
-	PartNumber int    `json:"part_number" validate:"required,min=1"`
-	ETag       string `json:"etag" validate:"required,min=1"`
+	PartNumber int    `json:"part_number" minimum:"1"`
+	ETag       string `json:"etag" minLength:"1"`
 }
 
 type CompleteRequest struct {
-	ArtifactUUID string          `json:"artifact_uuid" validate:"required,min=1,max=64"`
-	DeclaredSize int64           `json:"declared_size" validate:"required,min=1"`
-	Parts        []CompletedPart `json:"parts" validate:"omitempty,max=10000,dive"`
+	ArtifactUUID string          `json:"artifact_uuid" minLength:"1" maxLength:"64"`
+	DeclaredSize int64           `json:"declared_size" minimum:"1"`
+	Parts        []CompletedPart `json:"parts" required:"false" nullable:"true" maxItems:"10000"`
 }
 
 type CompleteResponse struct {
@@ -38,11 +38,11 @@ type CompleteResponse struct {
 }
 
 type AbortRequest struct {
-	ArtifactUUID string `json:"artifact_uuid" validate:"required,min=1,max=64"`
+	ArtifactUUID string `json:"artifact_uuid" minLength:"1" maxLength:"64"`
 }
 
 type ResumeRequest struct {
-	ArtifactUUID string `json:"artifact_uuid" validate:"required,min=1,max=64"`
+	ArtifactUUID string `json:"artifact_uuid" minLength:"1" maxLength:"64"`
 }
 
 type ResumePart struct {
