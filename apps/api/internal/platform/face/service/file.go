@@ -11,13 +11,13 @@ import (
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/problem"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Service) GetResourceFile(ctx context.Context, id int) (*dto.ResourceFile, *problem.Problem) {
-	row, err := s.repo.GetResource(id)
+	row, err := s.repo.GetResource(ctx, id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, problem.New(problem.CodeNotFound, "no resource with id "+strconv.Itoa(id))
 		}
 		return nil, unavailable(err)
@@ -25,11 +25,11 @@ func (s *Service) GetResourceFile(ctx context.Context, id int) (*dto.ResourceFil
 	if row.ArtifactUUID == "" {
 		return nil, problem.New(problem.CodeNotFound, "resource "+strconv.Itoa(id)+" is a link its publisher hosts elsewhere, not a file on moyu")
 	}
-	normalized, err := s.repo.IsNormalized(row.ArtifactUUID)
+	normalized, err := s.repo.IsNormalized(ctx, row.ArtifactUUID)
 	if err != nil {
 		return nil, unavailable(err)
 	}
-	repack, err := s.repo.GetRepack(row.ID)
+	repack, err := s.repo.GetRepack(ctx, row.ID)
 	if err != nil {
 		return nil, unavailable(err)
 	}

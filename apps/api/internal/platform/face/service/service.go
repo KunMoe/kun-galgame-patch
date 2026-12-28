@@ -13,7 +13,7 @@ import (
 	"kun-galgame-patch-api/pkg/problem"
 	"kun-galgame-patch-api/pkg/userclient"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 type Service struct {
@@ -36,7 +36,7 @@ func (s *Service) ListPatches(ctx context.Context, q *PatchQuery) (dto.List[dto.
 	// from len(items) == limit instead hands out a cursor to an empty page
 	// whenever the collection divides evenly.
 	filter.Limit = q.Filter.Limit + 1
-	rows, err := s.repo.ListPatches(filter)
+	rows, err := s.repo.ListPatches(ctx, filter)
 	if err != nil {
 		return dto.List[dto.Patch]{}, unavailable(err)
 	}
@@ -54,7 +54,7 @@ func (s *Service) ListPatches(ctx context.Context, q *PatchQuery) (dto.List[dto.
 	out := dto.NewList(items, next)
 
 	if q.IncludeTotal {
-		n, countErr := s.repo.CountPatches(q.Filter)
+		n, countErr := s.repo.CountPatches(ctx, q.Filter)
 		if countErr != nil {
 			return dto.List[dto.Patch]{}, unavailable(countErr)
 		}
@@ -68,9 +68,9 @@ func (s *Service) ListPatches(ctx context.Context, q *PatchQuery) (dto.List[dto.
 }
 
 func (s *Service) GetPatch(ctx context.Context, id int, include Includes) (*dto.Patch, *problem.Problem) {
-	row, err := s.repo.GetPatch(id)
+	row, err := s.repo.GetPatch(ctx, id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, problem.New(problem.CodeNotFound, "no patch with id "+strconv.Itoa(id))
 		}
 		return nil, unavailable(err)
@@ -85,14 +85,14 @@ func (s *Service) GetPatch(ctx context.Context, id int, include Includes) (*dto.
 func (s *Service) ListPatchResources(
 	ctx context.Context, patchID int, types []string, offset, limit int, include Includes, includeTotal bool,
 ) (dto.List[dto.Resource], *problem.Problem) {
-	if _, err := s.repo.GetPatch(patchID); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := s.repo.GetPatch(ctx, patchID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return dto.List[dto.Resource]{}, problem.New(problem.CodeNotFound, "no patch with id "+strconv.Itoa(patchID))
 		}
 		return dto.List[dto.Resource]{}, unavailable(err)
 	}
 
-	rows, err := s.repo.ListResources(patchID, types, offset, limit+1)
+	rows, err := s.repo.ListResources(ctx, patchID, types, offset, limit+1)
 	if err != nil {
 		return dto.List[dto.Resource]{}, unavailable(err)
 	}
@@ -108,7 +108,7 @@ func (s *Service) ListPatchResources(
 	}
 	out := dto.NewList(items, next)
 	if includeTotal {
-		n, countErr := s.repo.CountResources(patchID, types)
+		n, countErr := s.repo.CountResources(ctx, patchID, types)
 		if countErr != nil {
 			return dto.List[dto.Resource]{}, unavailable(countErr)
 		}
@@ -118,9 +118,9 @@ func (s *Service) ListPatchResources(
 }
 
 func (s *Service) GetResource(ctx context.Context, id int, include Includes) (*dto.Resource, *problem.Problem) {
-	row, err := s.repo.GetResource(id)
+	row, err := s.repo.GetResource(ctx, id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, problem.New(problem.CodeNotFound, "no resource with id "+strconv.Itoa(id))
 		}
 		return nil, unavailable(err)
