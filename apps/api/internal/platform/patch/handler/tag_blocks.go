@@ -1,103 +1,81 @@
 package handler
 
 import (
-	"strconv"
+	"context"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
-	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/upstream"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type tagBlockRequest struct {
-	Mode string `json:"mode"`
+	Mode string `json:"mode" required:"false" enum:"tree,exact"`
 }
 
-func tagIDParam(c fiber.Ctx) (int64, *errors.AppError) {
-	id, err := strconv.ParseInt(c.Params("tagId"), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, errors.ErrBadRequest("无效的标签 ID")
-	}
-	return id, nil
-}
-
-func tagBlockErr(c fiber.Ctx, err error, notFound string) error {
+func tagBlockErr(ctx context.Context, err error, notFound string) error {
 	if upstream.KindOf(err) == upstream.Rejected && !catalogv2.ReauthRequired(err) {
-		return response.Error(c, errors.ErrValidation("最多屏蔽 100 个标签"))
+		return errors.ErrValidation("最多屏蔽 100 个标签")
 	}
-	return catalogErr(c, err, notFound)
+	return catalogErr(ctx, err, notFound)
 }
 
-func (h *PatchHandler) MyTagBlocks(c fiber.Ctx) error {
-	token, appErr := catalogUserToken(c)
+type tagBlockList struct {
+	Blocks []catalogv2.TagBlock `json:"blocks"`
+}
+
+func (h *PatchHandler) MyTagBlocks(ctx context.Context, _ *struct{}) (*tagBlockList, error) {
+	token, appErr := catalogUserToken(ctx)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	blocks, err := h.galgame.V2().MyTagBlocks(c.Context(), token)
+	blocks, err := h.galgame.V2().MyTagBlocks(ctx, token)
 	if err != nil {
-		return tagBlockErr(c, err, "")
+		return nil, tagBlockErr(ctx, err, "")
 	}
-	return response.OK(c, fiber.Map{"blocks": blocks})
+	return &tagBlockList{Blocks: blocks}, nil
 }
 
-func (h *PatchHandler) MyTagBlock(c fiber.Ctx) error {
-	token, appErr := catalogUserToken(c)
+func (h *PatchHandler) MyTagBlock(ctx context.Context, in *httpapi.PathID64) (*catalogv2.TagBlock, error) {
+	token, appErr := catalogUserToken(ctx)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	tagID, idErr := tagIDParam(c)
-	if idErr != nil {
-		return response.Error(c, idErr)
-	}
-	block, err := h.galgame.V2().MyTagBlock(c.Context(), token, tagID)
+	block, err := h.galgame.V2().MyTagBlock(ctx, token, in.ID)
 	if err != nil {
-		return tagBlockErr(c, err, "未屏蔽该标签")
+		return nil, tagBlockErr(ctx, err, "未屏蔽该标签")
 	}
-	return response.OK(c, block)
+	return block, nil
 }
 
-func (h *PatchHandler) PutTagBlock(c fiber.Ctx) error {
-	token, appErr := catalogUserToken(c)
+type putTagBlockInput struct {
+	httpapi.PathID64
+	Body *tagBlockRequest
+}
+
+func (h *PatchHandler) PutTagBlock(ctx context.Context, in *putTagBlockInput) (*catalogv2.TagBlock, error) {
+	token, appErr := catalogUserToken(ctx)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	tagID, idErr := tagIDParam(c)
-	if idErr != nil {
-		return response.Error(c, idErr)
+	mode := catalogv2.TagBlockTree
+	if in.Body != nil && in.Body.Mode != "" {
+		mode = in.Body.Mode
 	}
-	var req tagBlockRequest
-	if len(c.Body()) > 0 {
-		if err := c.Bind().JSON(&req); err != nil {
-			return response.Error(c, errors.ErrBadRequest("请求参数错误"))
-		}
-	}
-	switch req.Mode {
-	case "":
-		req.Mode = catalogv2.TagBlockTree
-	case catalogv2.TagBlockTree, catalogv2.TagBlockExact:
-	default:
-		return response.Error(c, errors.ErrBadRequest("未知的屏蔽方式"))
-	}
-	block, err := h.galgame.V2().PutTagBlock(c.Context(), token, tagID, req.Mode)
+	block, err := h.galgame.V2().PutTagBlock(ctx, token, in.ID, mode)
 	if err != nil {
-		return tagBlockErr(c, err, "标签不存在")
+		return nil, tagBlockErr(ctx, err, "标签不存在")
 	}
-	return response.OK(c, block)
+	return block, nil
 }
 
-func (h *PatchHandler) DeleteTagBlock(c fiber.Ctx) error {
-	token, appErr := catalogUserToken(c)
+func (h *PatchHandler) DeleteTagBlock(ctx context.Context, in *httpapi.PathID64) (*deleted, error) {
+	token, appErr := catalogUserToken(ctx)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	tagID, idErr := tagIDParam(c)
-	if idErr != nil {
-		return response.Error(c, idErr)
+	if err := h.galgame.V2().DeleteTagBlock(ctx, token, in.ID); err != nil {
+		return nil, tagBlockErr(ctx, err, "未屏蔽该标签")
 	}
-	if err := h.galgame.V2().DeleteTagBlock(c.Context(), token, tagID); err != nil {
-		return tagBlockErr(c, err, "未屏蔽该标签")
-	}
-	return response.OK(c, fiber.Map{"deleted": true})
+	return &deleted{Deleted: true}, nil
 }

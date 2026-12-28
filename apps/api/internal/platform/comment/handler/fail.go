@@ -1,12 +1,12 @@
 package handler
 
 import (
+	"context"
+
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/upstream"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type refusalWording struct {
@@ -49,9 +49,9 @@ func (w refusalWording) of(err error) string {
 	return ""
 }
 
-func fail(c fiber.Ctx, err error, w refusalWording) error {
+func fail(ctx context.Context, err error, w refusalWording) error {
 	if appErr, ok := err.(*errors.AppError); ok {
-		return response.Error(c, appErr)
+		return appErr
 	}
-	return response.Upstream(c, err, w.of(err))
+	return response.Upstream(ctx, err, w.of(err))
 }

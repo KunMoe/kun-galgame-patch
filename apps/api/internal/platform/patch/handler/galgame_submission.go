@@ -4,17 +4,17 @@ import (
 	"context"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/usercache"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 const (
@@ -22,39 +22,41 @@ const (
 	wizardClaimsTTL = time.Minute
 )
 
-func (h *PatchHandler) SubmitGalgame(c fiber.Ctx) error {
-	if appErr := h.ensureCanPublishGalgame(c); appErr != nil {
-		return response.Error(c, appErr)
+type submitted struct {
+	ID         int64  `json:"id"`
+	ClaimState string `json:"claim_state"`
+}
+
+type submitGalgameInput struct {
+	Body SubmissionForm
+}
+
+func (h *PatchHandler) SubmitGalgame(ctx context.Context, in *submitGalgameInput) (*submitted, error) {
+	if appErr := h.ensureCanPublishGalgame(ctx); appErr != nil {
+		return nil, appErr
 	}
 	v2 := h.catalogV2()
 	if v2 == nil || !v2.Configured() {
-		return response.Error(c, errors.ErrInternal("鲲 Galgame 论坛数据客户端未配置"))
+		return nil, errors.ErrInternal("鲲 Galgame 论坛数据客户端未配置")
 	}
-	var form SubmissionForm
-	if err := c.Bind().JSON(&form); err != nil {
-		return response.Error(c, errors.ErrBadRequest("无法解析请求体"))
-	}
-	fields, fErr := form.SubmissionFields()
+	fields, fErr := in.Body.SubmissionFields()
 	if fErr != nil {
-		return response.Error(c, errors.ErrBadRequest(fErr.Error()))
+		return nil, errors.ErrBadRequest(fErr.Error())
 	}
-	token, tErr := catalogUserToken(c)
+	token, tErr := catalogUserToken(ctx)
 	if tErr != nil {
-		return response.Error(c, tErr)
+		return nil, tErr
 	}
-	userID := middleware.MustGetUser(c).ID
-	out, err := v2.MintClaim(c.Context(), token, pressKey(userID, "catalog.mint", form.SubmitKey), fields)
-	h.mine.Forget(c.Context(), userID, claimsScope)
+	userID := middleware.MustGetUser(ctx).ID
+	out, err := v2.MintClaim(ctx, token, pressKey(userID, "catalog.mint", in.Body.SubmitKey), fields)
+	h.mine.Forget(ctx, userID, claimsScope)
 	if err != nil {
 		if p, ok := catalogv2.ProblemOf(err); ok && p.Code == catalogv2.CodeDuplicateSuspects {
-			return response.Error(c, errors.ErrConflict(duplicateSuspectsMessage(p.Suspects)))
+			return nil, errors.ErrConflict(duplicateSuspectsMessage(p.Suspects))
 		}
-		return catalogErr(c, err, "鲲 Galgame 论坛数据没有接受这份投稿，请检查后重试")
+		return nil, catalogErr(ctx, err, "鲲 Galgame 论坛数据没有接受这份投稿，请检查后重试")
 	}
-	return c.JSON(response.Response{
-		Code: 0, Message: "OK",
-		Data: fiber.Map{"id": out.WorkID(), "claim_state": out.State},
-	})
+	return &submitted{ID: out.WorkID(), ClaimState: out.State}, nil
 }
 
 func duplicateSuspectsMessage(suspects []catalogv2.Suspect) string {
@@ -70,29 +72,25 @@ func duplicateSuspectsMessage(suspects []catalogv2.Suspect) string {
 	return "鲲 Galgame 论坛数据里已有同名作品：" + strings.Join(names, "、") + "，请先搜索确认是否重复"
 }
 
-func (h *PatchHandler) ClaimGalgame(c fiber.Ctx) error {
-	if appErr := h.ensureCanPublishGalgame(c); appErr != nil {
-		return response.Error(c, appErr)
+func (h *PatchHandler) ClaimGalgame(ctx context.Context, in *httpapi.PathID) (*pageID, error) {
+	if appErr := h.ensureCanPublishGalgame(ctx); appErr != nil {
+		return nil, appErr
 	}
-	gid, idErr := getIDParam(c, "gid")
-	if idErr != nil {
-		return response.Error(c, idErr.(*errors.AppError))
-	}
-	token, tErr := catalogUserToken(c)
+	token, tErr := catalogUserToken(ctx)
 	if tErr != nil {
-		return response.Error(c, tErr)
+		return nil, tErr
 	}
-	userID := middleware.MustGetUser(c).ID
-	err := h.patchClaim(c, token, int64(gid), catalogv2.ClaimStateLive)
-	h.mine.Forget(c.Context(), userID, claimsScope)
+	userID := middleware.MustGetUser(ctx).ID
+	err := h.patchClaim(ctx, token, int64(in.ID), catalogv2.ClaimStateLive)
+	h.mine.Forget(ctx, userID, claimsScope)
 	if err != nil {
-		return catalogErr(c, err, "无法认领该游戏，请刷新后重试")
+		return nil, catalogErr(ctx, err, "无法认领该游戏，请刷新后重试")
 	}
 
 	vndbID := ""
-	if briefs, bErr := h.galgame.GalgameBatch(c.Context(), []int{gid}, ""); bErr == nil {
+	if briefs, bErr := h.galgame.GalgameBatch(ctx, []int{in.ID}, ""); bErr == nil {
 		for i := range briefs {
-			if briefs[i].ID == gid {
+			if briefs[i].ID == in.ID {
 				vndbID = briefs[i].VndbID
 				break
 			}
@@ -102,35 +100,27 @@ func (h *PatchHandler) ClaimGalgame(c fiber.Ctx) error {
 	// The claim is live in catalog by now, and a retry of this request answers
 	// 409 there, so a failed local row is logged rather than handed back as a
 	// 500 the reader cannot recover from. The page id is the work id either way.
-	patchID, regErr := h.service.RegisterClaimedGalgame(c.Context(), userID, gid, vndbID)
+	patchID, regErr := h.service.RegisterClaimedGalgame(ctx, userID, in.ID, vndbID)
 	if regErr != nil {
 		slog.Warn("claim: catalog claim is live but the local patch row failed",
-			"gid", gid, "user_id", userID, "error", regErr)
-		patchID = gid
+			"gid", in.ID, "user_id", userID, "error", regErr)
+		patchID = in.ID
 	}
 
-	return c.JSON(response.Response{
-		Code:    0,
-		Message: "OK",
-		Data:    fiber.Map{"id": patchID},
-	})
+	return &pageID{ID: patchID}, nil
 }
 
-func (h *PatchHandler) WithdrawGalgameSubmission(c fiber.Ctx) error {
-	gid, idErr := getIDParam(c, "gid")
-	if idErr != nil {
-		return response.Error(c, idErr.(*errors.AppError))
-	}
-	token, tErr := catalogUserToken(c)
+func (h *PatchHandler) WithdrawGalgameSubmission(ctx context.Context, in *httpapi.PathID) (httpapi.Message, error) {
+	token, tErr := catalogUserToken(ctx)
 	if tErr != nil {
-		return response.Error(c, tErr)
+		return "", tErr
 	}
-	err := h.withdrawClaim(c, token, int64(gid))
-	h.mine.Forget(c.Context(), middleware.MustGetUser(c).ID, claimsScope)
+	err := h.withdrawClaim(ctx, token, int64(in.ID))
+	h.mine.Forget(ctx, middleware.MustGetUser(ctx).ID, claimsScope)
 	if err != nil {
-		return catalogErr(c, err, "无法撤回该投稿，请刷新后重试")
+		return "", catalogErr(ctx, err, "无法撤回该投稿，请刷新后重试")
 	}
-	return response.OKMessage(c, "OK")
+	return "OK", nil
 }
 
 var claimStates = []string{
@@ -138,47 +128,53 @@ var claimStates = []string{
 	catalogv2.ClaimStatePending, catalogv2.ClaimStateDeclined, catalogv2.ClaimStateHidden,
 }
 
-func (h *PatchHandler) ListMyGalgames(c fiber.Ctx) error {
+type mySubmissions struct {
+	Items      []mySubmission `json:"items"`
+	NextCursor string         `json:"next_cursor"`
+	Total      int64          `json:"total"`
+}
+
+type listMyGalgamesInput struct {
+	ClaimState string `query:"claim_state" doc:"Comma-separated states; pending and declined when absent"`
+	Cursor     string `query:"cursor"`
+	Limit      int    `query:"limit" default:"20" minimum:"1" maximum:"50"`
+}
+
+func (h *PatchHandler) ListMyGalgames(ctx context.Context, in *listMyGalgamesInput) (*mySubmissions, error) {
 	v2 := h.catalogV2()
 	if v2 == nil || !v2.Configured() {
-		return response.Error(c, errors.ErrInternal("鲲 Galgame 论坛数据客户端未配置"))
-	}
-	limit, _ := strconv.Atoi(c.Query("limit", "20"))
-	if limit < 1 || limit > 50 {
-		limit = 20
+		return nil, errors.ErrInternal("鲲 Galgame 论坛数据客户端未配置")
 	}
 
 	states := mySubmissionStates
-	if raw := strings.TrimSpace(c.Query("claim_state", "")); raw != "" {
+	if raw := strings.TrimSpace(in.ClaimState); raw != "" {
 		states = nil
 		for _, s := range strings.Split(raw, ",") {
 			if s = strings.TrimSpace(s); s == "" {
 				continue
 			}
 			if !slices.Contains(claimStates, s) {
-				return response.Error(c, errors.ErrBadRequest("未知的投稿状态"))
+				return nil, errors.ErrBadRequest("未知的投稿状态")
 			}
 			states = append(states, s)
 		}
 	}
-	token, tErr := catalogUserToken(c)
+	token, tErr := catalogUserToken(ctx)
 	if tErr != nil {
-		return response.Error(c, tErr)
+		return nil, tErr
 	}
-	page, err := v2.MyClaims(c.Context(), token, catalogv2.MyClaimsQuery{
+	page, err := v2.MyClaims(ctx, token, catalogv2.MyClaimsQuery{
 		ClaimStates: states, Site: catalogv2.SiteKungal,
-		Cursor: c.Query("cursor", ""), Limit: limit,
+		Cursor: in.Cursor, Limit: in.Limit,
 	})
 	if err != nil {
-		return catalogErr(c, err, "")
+		return nil, catalogErr(ctx, err, "")
 	}
 	items := make([]mySubmission, 0, len(page.Items))
 	for i := range page.Items {
 		items = append(items, submissionRow(&page.Items[i]))
 	}
-	return response.OK(c, fiber.Map{
-		"items": items, "next_cursor": page.Next(), "total": page.Count(),
-	})
+	return &mySubmissions{Items: items, NextCursor: page.Next(), Total: page.Count()}, nil
 }
 
 var mySubmissionStates = []string{
@@ -212,31 +208,37 @@ type wizardPendingHit struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-func (h *PatchHandler) SearchGalgameForPublish(c fiber.Ctx) error {
-	q := c.Query("q", "")
-	limit, _ := strconv.Atoi(c.Query("limit", "10"))
-	if limit < 1 || limit > 24 {
-		limit = 10
-	}
-	items, total, err := h.galgame.SearchPublishItems(c.Context(), q, limit)
+type publishHits struct {
+	Items   []galgameClient.GalgameHit `json:"items"`
+	Pending []wizardPendingHit         `json:"pending"`
+	Total   int64                      `json:"total"`
+}
+
+type searchGalgameForPublishInput struct {
+	Query string `query:"q"`
+	Limit int    `query:"limit" default:"10" minimum:"1" maximum:"24"`
+}
+
+func (h *PatchHandler) SearchGalgameForPublish(ctx context.Context, in *searchGalgameForPublishInput) (*publishHits, error) {
+	items, total, err := h.galgame.SearchPublishItems(ctx, in.Query, in.Limit)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
 	pending := make([]wizardPendingHit, 0)
 	if v2 := h.catalogV2(); v2 != nil && v2.Configured() {
-		pending = append(pending, h.ownPendingSubmissions(c, q)...)
+		pending = append(pending, h.ownPendingSubmissions(ctx, in.Query)...)
 	}
-	return response.OK(c, fiber.Map{"items": items, "pending": pending, "total": total})
+	return &publishHits{Items: items, Pending: pending, Total: total}, nil
 }
 
-func (h *PatchHandler) ownPendingSubmissions(c fiber.Ctx, q string) []wizardPendingHit {
-	token := middleware.GetAccessToken(c)
-	uid := middleware.GetUserID(c)
+func (h *PatchHandler) ownPendingSubmissions(ctx context.Context, q string) []wizardPendingHit {
+	token := middleware.GetAccessToken(ctx)
+	uid := middleware.GetUserID(ctx)
 	if token == "" || uid <= 0 {
 		return nil
 	}
-	slot := h.mine.Slot(c.Context(), uid, claimsScope, "wizard")
-	rows, err := usercache.Fetch(c.Context(), slot, wizardClaimsTTL, func(ctx context.Context) ([]mySubmission, error) {
+	slot := h.mine.Slot(ctx, uid, claimsScope, "wizard")
+	rows, err := usercache.Fetch(ctx, slot, wizardClaimsTTL, func(ctx context.Context) ([]mySubmission, error) {
 		page, err := h.catalogV2().MyClaims(ctx, token, catalogv2.MyClaimsQuery{
 			ClaimStates: mySubmissionStates, Site: catalogv2.SiteKungal, Limit: 50,
 		})

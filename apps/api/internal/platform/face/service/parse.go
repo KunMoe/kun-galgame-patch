@@ -3,21 +3,20 @@ package service
 import (
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 
 	"kun-galgame-patch-api/pkg/problem"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 // Parameter parsing shared by every collection on the face. Exported where the
 // resource collections, which take no PatchQuery, need the same rule.
 
 // ParseCursor decodes the platform's opaque cursor.
-func ParseCursor(c fiber.Ctx) (int, *problem.Problem) {
-	raw := c.Query("cursor")
+func ParseCursor(q url.Values) (int, *problem.Problem) {
+	raw := q.Get("cursor")
 	if raw == "" {
 		return 0, nil
 	}
@@ -48,9 +47,9 @@ func EncodeCursor(offset int) *string {
 	return &out
 }
 
-func ParseInclude(c fiber.Ctx, allowed []string) (Includes, *problem.Problem) {
+func ParseInclude(q url.Values, allowed []string) (Includes, *problem.Problem) {
 	out := Includes{}
-	raw := c.Query("include")
+	raw := q.Get("include")
 	if raw == "" {
 		return out, nil
 	}
@@ -68,8 +67,8 @@ func ParseInclude(c fiber.Ctx, allowed []string) (Includes, *problem.Problem) {
 	return out, nil
 }
 
-func parseEnumCSV(c fiber.Ctx, name string, allowed []string) ([]string, *problem.Problem) {
-	raw := c.Query(name)
+func parseEnumCSV(q url.Values, name string, allowed []string) ([]string, *problem.Problem) {
+	raw := q.Get(name)
 	if raw == "" {
 		return nil, nil
 	}
@@ -90,8 +89,8 @@ func parseEnumCSV(c fiber.Ctx, name string, allowed []string) ([]string, *proble
 	return out, nil
 }
 
-func ParseBool(c fiber.Ctx, name string, fallback bool) (bool, *problem.Problem) {
-	switch c.Query(name) {
+func ParseBool(q url.Values, name string, fallback bool) (bool, *problem.Problem) {
+	switch q.Get(name) {
 	case "":
 		return fallback, nil
 	case "true":
@@ -104,11 +103,11 @@ func ParseBool(c fiber.Ctx, name string, fallback bool) (bool, *problem.Problem)
 	}
 }
 
-func parseOptionalBool(c fiber.Ctx, name string) (*bool, *problem.Problem) {
-	if c.Query(name) == "" {
+func parseOptionalBool(q url.Values, name string) (*bool, *problem.Problem) {
+	if q.Get(name) == "" {
 		return nil, nil
 	}
-	v, err := ParseBool(c, name, false)
+	v, err := ParseBool(q, name, false)
 	if err != nil {
 		return nil, err
 	}

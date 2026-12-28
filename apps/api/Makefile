@@ -44,9 +44,11 @@ migrate-down:
 migrate-status:
 	go run ./cmd/migrate status
 
-# Regenerate the sqlc packages after changing a query or a migration
+# Regenerate the sqlc packages after changing a query or a migration, and the
+# OpenAPI document after changing an operation
 generate:
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.32.0 generate
+	go run ./cmd/openapi > openapi/site.yaml.tmp && mv openapi/site.yaml.tmp openapi/site.yaml
 
 # Update dependencies
 update:

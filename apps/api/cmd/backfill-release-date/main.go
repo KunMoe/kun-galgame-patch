@@ -10,9 +10,9 @@ import (
 
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/logger"
-	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/joho/godotenv"
 )
@@ -70,7 +70,7 @@ func main() {
 				noDate.Add(1)
 				return
 			}
-			d := utils.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
+			d := filter.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
 			if d == nil {
 				noDate.Add(1)
 				return

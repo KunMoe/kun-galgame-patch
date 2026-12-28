@@ -359,7 +359,6 @@ func TestEffectiveBannerPrefersLandscape(t *testing.T) {
 func TestTagPageCarriesSafetyFlag(t *testing.T) {
 	srv := newCatalogFake(t)
 	c := NewWithKey(srv.URL, "nm_test_key")
-	ctx := context.Background()
 
 	for _, tc := range []struct {
 		name         string
@@ -372,9 +371,9 @@ func TestTagPageCarriesSafetyFlag(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv.reset()
-			raw, handled, err := c.TaxonomyBrowse(ctx, "/tag/_?tag_id="+tc.tagID, catalogv2.TagExclusion{})
-			if err != nil || !handled {
-				t.Fatalf("TaxonomyBrowse: handled=%v err=%v", handled, err)
+			raw, err := browse(t, c, "/tag/_?tag_id="+tc.tagID, catalogv2.TagExclusion{})
+			if err != nil {
+				t.Fatalf("browse: %v", err)
 			}
 			var got struct {
 				Tag struct {
@@ -496,10 +495,9 @@ func TestClaimStateGating(t *testing.T) {
 	})
 }
 
-func TestTaxonomyBrowseMembersAreGated(t *testing.T) {
+func TestEntryPageMembersAreGated(t *testing.T) {
 	srv := newCatalogFake(t)
 	c := NewWithKey(srv.URL, "nm_test_key")
-	ctx := context.Background()
 
 	for _, tc := range []struct {
 		name          string
@@ -515,9 +513,9 @@ func TestTaxonomyBrowseMembersAreGated(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv.reset()
-			raw, handled, err := c.TaxonomyBrowse(ctx, tc.path, catalogv2.TagExclusion{})
-			if err != nil || !handled {
-				t.Fatalf("TaxonomyBrowse: handled=%v err=%v", handled, err)
+			raw, err := browse(t, c, tc.path, catalogv2.TagExclusion{})
+			if err != nil {
+				t.Fatalf("browse: %v", err)
 			}
 			srv.wantPaths(t, tc.recPath, "/v2/catalog/works")
 			// The record and the member list are two requests with two include
@@ -590,9 +588,9 @@ func TestCompanyMembersWalkTheRollup(t *testing.T) {
 	srv := newCatalogFake(t)
 	c := NewWithKey(srv.URL, "nm_test_key")
 
-	raw, handled, err := c.TaxonomyBrowse(context.Background(), "/official/_?official_id=31&page=1&limit=10", catalogv2.TagExclusion{})
-	if err != nil || !handled {
-		t.Fatalf("TaxonomyBrowse: handled=%v err=%v", handled, err)
+	raw, err := browse(t, c, "/official/_?official_id=31&page=1&limit=10", catalogv2.TagExclusion{})
+	if err != nil {
+		t.Fatalf("browse: %v", err)
 	}
 	srv.wantPaths(t, "/v2/catalog/companies/31", "/v2/catalog/works", "/v2/catalog/works")
 
@@ -649,9 +647,9 @@ func TestLocalizedNamesReachBothFaces(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("list brief folds the catalog tags onto the product columns", func(t *testing.T) {
-		raw, handled, err := c.TaxonomyBrowse(ctx, "/tag/_?tag_id=11", catalogv2.TagExclusion{})
-		if err != nil || !handled {
-			t.Fatalf("TaxonomyBrowse: handled=%v err=%v", handled, err)
+		raw, err := browse(t, c, "/tag/_?tag_id=11", catalogv2.TagExclusion{})
+		if err != nil {
+			t.Fatalf("browse: %v", err)
 		}
 		var got struct {
 			Galgames []struct {
@@ -693,9 +691,9 @@ func TestLabelAliasRowsFlattenToValues(t *testing.T) {
 	srv := newCatalogFake(t)
 	c := NewWithKey(srv.URL, "nm_test_key")
 
-	raw, handled, err := c.TaxonomyBrowse(context.Background(), "/official/_?official_id=31", catalogv2.TagExclusion{})
-	if err != nil || !handled {
-		t.Fatalf("TaxonomyBrowse: handled=%v err=%v", handled, err)
+	raw, err := browse(t, c, "/official/_?official_id=31", catalogv2.TagExclusion{})
+	if err != nil {
+		t.Fatalf("browse: %v", err)
 	}
 	var got struct {
 		Official struct {
@@ -717,9 +715,9 @@ func TestLabelLogoHashReachesBothFaces(t *testing.T) {
 
 	t.Run("official browse header", func(t *testing.T) {
 		srv.reset()
-		raw, handled, err := c.TaxonomyBrowse(ctx, "/official/_?official_id=31", catalogv2.TagExclusion{})
-		if err != nil || !handled {
-			t.Fatalf("TaxonomyBrowse: handled=%v err=%v", handled, err)
+		raw, err := browse(t, c, "/official/_?official_id=31", catalogv2.TagExclusion{})
+		if err != nil {
+			t.Fatalf("browse: %v", err)
 		}
 		var got struct {
 			Official struct {
@@ -760,33 +758,12 @@ func TestDeprecatedGalgameFaceIsUnreachable(t *testing.T) {
 	_, _ = c.GetGalgameCalendar(ctx, "2026-07", "", catalogv2.TagExclusion{})
 	_, _ = c.SearchGalgame(ctx, SearchGalgameParams{Q: "x"})
 	_, _, _ = c.CheckGalgameByVndbID(ctx, "v1")
-	_, _, _ = c.TaxonomyBrowse(ctx, "/tag/_?tag_id=5", catalogv2.TagExclusion{})
-	_, _, _ = c.TaxonomyBrowse(ctx, "/official/_?official_id=9", catalogv2.TagExclusion{})
+	_, _ = browse(t, c, "/tag/_?tag_id=5", catalogv2.TagExclusion{})
+	_, _ = browse(t, c, "/official/_?official_id=9", catalogv2.TagExclusion{})
 
 	for _, r := range srv.all() {
 		if strings.HasPrefix(r.path, "/v1/galgame") {
 			t.Errorf("read dialed the DEPRECATED face %q — the whole point of wave A2-2 is that nothing does", r.path)
-		}
-	}
-}
-
-func TestRetiredTaxonomyListsAreUnhandled(t *testing.T) {
-	rec := &faceRecorder{}
-	srv := rec.server(t)
-	c := NewWithKey(srv.URL, "nm_test_key")
-	ctx := context.Background()
-
-	for _, p := range []string{
-		"/tag", "/tag?page=1", "/official", "/official?page=1",
-		"/tag/search?q=x", "/official/search?q=x", "/engine", "/series?page=1",
-		"/taxonomy/tag/42",
-	} {
-		rec.path = ""
-		if _, handled, err := c.TaxonomyBrowse(ctx, p, catalogv2.TagExclusion{}); handled || err != nil {
-			t.Errorf("TaxonomyBrowse(%q) = handled %v, err %v; want handled=false, err=nil", p, handled, err)
-		}
-		if rec.path != "" {
-			t.Errorf("TaxonomyBrowse(%q) dialed %q; a retired lane must not reach any face", p, rec.path)
 		}
 	}
 }

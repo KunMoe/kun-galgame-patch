@@ -38,12 +38,12 @@ func New(pool *pgxpool.Pool, art *artifactclient.Client, owners uploadOwners) *S
 }
 
 type AttachRequest struct {
-	ArtifactUUID       string `json:"artifact_uuid" validate:"required,uuid"`
-	SourceArtifactUUID string `json:"source_artifact_uuid" validate:"required,uuid"`
-	Blake3             string `json:"blake3" validate:"required,len=64,hexadecimal,lowercase"`
-	Bytes              int64  `json:"bytes" validate:"required,min=1"`
-	FileCount          int    `json:"file_count" validate:"required,min=1"`
-	SourceBlake3       string `json:"source_blake3" validate:"required,len=64,hexadecimal,lowercase"`
+	ArtifactUUID       string `json:"artifact_uuid" minLength:"1" format:"uuid"`
+	SourceArtifactUUID string `json:"source_artifact_uuid" minLength:"1" format:"uuid"`
+	Blake3             string `json:"blake3" pattern:"^[0-9a-f]{64}$"`
+	Bytes              int64  `json:"bytes" minimum:"1"`
+	FileCount          int    `json:"file_count" minimum:"1"`
+	SourceBlake3       string `json:"source_blake3" pattern:"^[0-9a-f]{64}$"`
 }
 
 func unusable(reason string) error { return fmt.Errorf("%w: %s", ErrArtifactUnusable, reason) }

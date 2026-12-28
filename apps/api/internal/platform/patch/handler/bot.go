@@ -1,71 +1,77 @@
 package handler
 
 import (
+	"context"
 	stderrors "errors"
 	"strings"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/platform/patch/model"
+	"kun-galgame-patch-api/internal/platform/patch/repository"
 	patchsvc "kun-galgame-patch-api/internal/platform/patch/service"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 // The lane is 汉化 / 修正 / 存档 / 破解. decensor / r18 / mod stay human-only.
 var botSubmittableTypes = []string{"manual", "ai", "machine_polishing", "machine", "fix", "save", "crack"}
 
+// Bot is the submission lane the forge publishes through.
+type Bot struct {
+	service *patchsvc.PatchService
+	userID  int
+}
+
+func NewBot(svc *patchsvc.PatchService, userID int) *Bot { return &Bot{service: svc, userID: userID} }
+
 type botResourceRequest struct {
-	Name         string   `json:"name" validate:"required,max=300"`
-	Size         string   `json:"size" validate:"required,max=107"`
-	ArtifactUUID string   `json:"artifact_uuid" validate:"required,max=36"`
-	Note         string   `json:"note" validate:"max=10007"`
-	Type         []string `json:"type" validate:"required,min=1,max=10"`
-	Language     []string `json:"language" validate:"required,min=1,max=10"`
-	Platform     []string `json:"platform" validate:"required,min=1,max=10"`
+	Name         string   `json:"name" minLength:"1" maxLength:"300"`
+	Size         string   `json:"size" minLength:"1" maxLength:"107"`
+	ArtifactUUID string   `json:"artifact_uuid" minLength:"1" maxLength:"36"`
+	Note         string   `json:"note" required:"false" maxLength:"10007"`
+	Type         []string `json:"type" minItems:"1" maxItems:"10"`
+	Language     []string `json:"language" minItems:"1" maxItems:"10"`
+	Platform     []string `json:"platform" minItems:"1" maxItems:"10"`
 }
 
-func (h *PatchHandler) BotCoverage(c fiber.Ctx) error {
-	id, err := getIDParam(c, "id")
+func (b *Bot) Coverage(ctx context.Context, in *httpapi.PathID) (repository.ResourceCoverage, error) {
+	coverage, err := b.service.ResourceCoverage(ctx, in.ID)
 	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+		return repository.ResourceCoverage{}, errors.ErrInternal("")
 	}
-	coverage, err := h.service.ResourceCoverage(c.Context(), id)
-	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-	return response.OK(c, coverage)
+	return coverage, nil
 }
 
-func (h *PatchHandler) BotCreateResource(c fiber.Ctx, userID int) error {
-	id, err := getIDParam(c, "id")
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+type botResource struct {
+	ID        int `json:"id"`
+	GalgameID int `json:"galgame_id"`
+}
+
+type createBotResourceInput struct {
+	httpapi.PathID
+	Body botResourceRequest
+}
+
+func (b *Bot) CreateResource(ctx context.Context, in *createBotResourceInput) (*botResource, error) {
+	if msg := validateBotResource(in.Body.Type, in.Body.Language, in.Body.Platform); msg != "" {
+		return nil, errors.ErrValidation(msg)
 	}
-	var req botResourceRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	if msg := validateBotResource(req.Type, req.Language, req.Platform); msg != "" {
-		return response.Error(c, errors.ErrValidation(msg))
-	}
-	artifactUUID := strings.TrimSpace(req.ArtifactUUID)
+	artifactUUID := strings.TrimSpace(in.Body.ArtifactUUID)
 
 	// Before CreatePatchByGalgameID, not after: a rejected artifact used to
 	// leave behind the page it had already minted, plus its moemoepoint award
 	// and contributor row, for a submission that never landed a resource.
-	if err := h.service.EnsureArtifactReady(c.Context(), artifactUUID); err != nil {
+	if err := b.service.EnsureArtifactReady(ctx, artifactUUID); err != nil {
 		if stderrors.Is(err, patchsvc.ErrArtifactNotReady) {
-			return response.Error(c, errors.ErrValidation(err.Error()))
+			return nil, errors.ErrValidation(err.Error())
 		}
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	if _, err := h.service.CreatePatchByGalgameID(c.Context(), userID, id); err != nil {
+	if _, err := b.service.CreatePatchByGalgameID(ctx, b.userID, in.ID); err != nil {
 		if stderrors.Is(err, patchsvc.ErrGalgameMissing) {
-			return response.Error(c, errors.ErrGalgameNotFound(""))
+			return nil, errors.ErrGalgameNotFound("")
 		}
-		return catalogErr(c, err, "无法创建补丁页")
+		return nil, catalogErr(ctx, err, "无法创建补丁页")
 	}
 
 	// No adoptUnlessLive here. Adopting the catalog work needs the publisher's
@@ -73,20 +79,20 @@ func (h *PatchHandler) BotCreateResource(c fiber.Ctx, userID int) error {
 	// bot-published page stays unclaimed in catalog until a person uploads to
 	// it. Closing that needs a bot user token from infra, not a code fix.
 	resource := &model.PatchResource{
-		GalgameID:    id,
+		GalgameID:    in.ID,
 		Storage:      "s3",
-		Name:         req.Name,
+		Name:         in.Body.Name,
 		ArtifactUUID: artifactUUID,
-		Size:         req.Size,
-		Note:         req.Note,
-		Type:         model.JSONArray(req.Type),
-		Language:     model.JSONArray(req.Language),
-		Platform:     model.JSONArray(req.Platform),
+		Size:         in.Body.Size,
+		Note:         in.Body.Note,
+		Type:         model.JSONArray(in.Body.Type),
+		Language:     model.JSONArray(in.Body.Language),
+		Platform:     model.JSONArray(in.Body.Platform),
 	}
-	if err := h.service.CreateResource(c.Context(), resource, userID); err != nil {
-		return response.Error(c, errors.ErrValidation(err.Error()))
+	if err := b.service.CreateResource(ctx, resource, b.userID); err != nil {
+		return nil, errors.ErrValidation(err.Error())
 	}
-	return response.OK(c, map[string]any{"id": resource.ID, "galgame_id": id})
+	return &botResource{ID: resource.ID, GalgameID: in.ID}, nil
 }
 
 func validateBotResource(types, langs, plats []string) string {

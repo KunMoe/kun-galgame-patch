@@ -6,36 +6,24 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/pkg/problem"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-// parse runs the real parser behind a real fiber context, because half of what
-// it does is read query parameters off one.
 func parse(t *testing.T, query string) (*PatchQuery, *problem.Problem) {
 	t.Helper()
-	app := fiber.New()
-	var (
-		got  *PatchQuery
-		prob *problem.Problem
-	)
-	app.Get("/x", func(c fiber.Ctx) error {
-		got, prob = ParsePatchQuery(c)
-		return c.SendStatus(fiber.StatusNoContent)
-	})
-	req := httptest.NewRequest(http.MethodGet, "/x?"+query, nil)
-	if _, err := app.Test(req); err != nil {
-		t.Fatalf("test request: %v", err)
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return got, prob
+	return ParsePatchQuery(values)
 }
 
 func TestParsePatchQueryRefusals(t *testing.T) {
@@ -102,8 +90,8 @@ func TestParsePatchQueryDefaults(t *testing.T) {
 	// The default gate is the site's default gate. A face that answered nsfw
 	// rows to a caller that did not ask is the one failure mode here that
 	// cannot be walked back.
-	if q.Filter.ContentLimit != utils.ContentLimitSFW {
-		t.Errorf("content limit = %q, want %q", q.Filter.ContentLimit, utils.ContentLimitSFW)
+	if q.Filter.ContentLimit != filter.SFW {
+		t.Errorf("content limit = %q, want %q", q.Filter.ContentLimit, filter.SFW)
 	}
 	if q.IncludeTotal || q.Include.Has("resources") || q.Include.Has("publisher") {
 		t.Errorf("nothing should be included by default: %+v", q)
@@ -211,19 +199,12 @@ func TestRequestIDIsADecodableULID(t *testing.T) {
 }
 
 func TestProblemIsWrittenAsProblemJSON(t *testing.T) {
-	app := fiber.New()
-	app.Get("/x", func(c fiber.Ctx) error {
-		return problem.Write(c, problem.Param(problem.CodeLimitTooLarge, "limit", problem.ReasonOutOfRange, "too big"))
-	})
-	res, err := app.Test(httptest.NewRequest(http.MethodGet, "/x?limit=999", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec := httptest.NewRecorder()
+	problem.Write(rec, httptest.NewRequest(http.MethodGet, "/x?limit=999", nil), problem.Param(problem.CodeLimitTooLarge, "limit", problem.ReasonOutOfRange, "too big"))
+	res := rec.Result()
 	if res.StatusCode != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", res.StatusCode)
 	}
-	// c.JSON overwrites Content-Type, so a header set beforehand silently
-	// turned every problem document back into application/json.
 	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, problem.ContentType) {
 		t.Errorf("content-type = %q, want %s", ct, problem.ContentType)
 	}
@@ -248,20 +229,17 @@ func b64(s string) string {
 }
 
 func TestParseResourceTypesRefusesAnUnknownKind(t *testing.T) {
-	app := fiber.New()
 	var (
 		got  []string
 		prob *problem.Problem
 	)
-	app.Get("/x", func(c fiber.Ctx) error {
-		got, prob = ParseResourceTypes(c)
-		return c.SendStatus(fiber.StatusNoContent)
-	})
 	run := func(query string) {
 		t.Helper()
-		if _, err := app.Test(httptest.NewRequest(http.MethodGet, "/x?"+query, nil)); err != nil {
+		values, err := url.ParseQuery(query)
+		if err != nil {
 			t.Fatal(err)
 		}
+		got, prob = ParseResourceTypes(values)
 	}
 	run("type=save,crack")
 	if prob != nil || strings.Join(got, ",") != "save,crack" {

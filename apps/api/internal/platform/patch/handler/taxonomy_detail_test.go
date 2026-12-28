@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"kun-galgame-patch-api/internal/testutil"
+
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 func TestGalgameTaxonomyDetailStatusCodes(t *testing.T) {
@@ -62,15 +62,11 @@ func TestGalgameTaxonomyDetailStatusCodes(t *testing.T) {
 			t.Cleanup(upstream.Close)
 
 			h := New(nil, galgameClient.NewWithKey(upstream.URL, "nm_test_key"), nil, nil, nil)
-			app := fiber.New()
-			app.Get("/api/v1/tag/:name", h.GalgameTaxonomyDetailProxy)
-			app.Get("/api/v1/official/:name", h.GalgameTaxonomyDetailProxy)
+			app := testutil.NewTestApp(t)
+			h.Register(app.Router)
 
 			req, _ := http.NewRequest(http.MethodGet, "http://localhost"+tc.path, nil)
-			resp, err := app.Test(req)
-			if err != nil {
-				t.Fatalf("app.Test: %v", err)
-			}
+			resp := app.Test(req)
 			defer resp.Body.Close()
 			body, _ := io.ReadAll(resp.Body)
 

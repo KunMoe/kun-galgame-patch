@@ -11,7 +11,7 @@ import type { KunNsfwStance } from '~/stores/settingStore'
 export interface UserState {
   // DB PK (Prisma user.id == Go MeResponse.id) — matches /user/:id,
   // /ranking/user, and @kungal/ui-core's KunUser. The legacy `uid` transport
-  // label was hard-cut to `id` everywhere (JWT claim, URL routes, Fiber
+  // label was hard-cut to `id` everywhere (JWT claim, URL routes, API
   // session JSON). See apps/api/internal/platform/auth/dto/dto.go.
   id: number
   // OAuth subject UUID (MeResponse.sub). Stable per identity and used as the

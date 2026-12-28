@@ -6,10 +6,8 @@ import (
 	"net/url"
 	"testing"
 
-	"kun-galgame-patch-api/internal/middleware"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/testutil"
-	"kun-galgame-patch-api/pkg/config"
 )
 
 const myClaimsReply = `{"object":"list","total":1,"next_cursor":"cur_OTk5",` +
@@ -32,7 +30,7 @@ func TestListMyGalgamesReadsTheTenantedV2Face(t *testing.T) {
 
 	h := New(nil, galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil)
 	ta := testutil.NewTestApp(t)
-	ta.App.Get("/galgame/mine", middleware.Auth(ta.RDB, config.OAuthConfig{}), h.ListMyGalgames)
+	h.Register(ta.Router)
 	session := ta.CreateTestSession(t, 42)
 
 	resp := ta.Request(t, http.MethodGet, "/galgame/mine?limit=50", "", session)
@@ -77,7 +75,7 @@ func TestListMyGalgamesRefusesAnUnknownStateItself(t *testing.T) {
 
 	h := New(nil, galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil)
 	ta := testutil.NewTestApp(t)
-	ta.App.Get("/galgame/mine", middleware.Auth(ta.RDB, config.OAuthConfig{}), h.ListMyGalgames)
+	h.Register(ta.Router)
 	session := ta.CreateTestSession(t, 42)
 
 	resp := ta.Request(t, http.MethodGet, "/galgame/mine?claim_state=pending,bogus", "", session)

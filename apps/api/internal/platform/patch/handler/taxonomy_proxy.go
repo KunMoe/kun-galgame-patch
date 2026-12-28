@@ -1,142 +1,170 @@
 package handler
 
 import (
-	"encoding/json"
+	"context"
 	"log/slog"
 	"strconv"
-	"strings"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/galgame/enricher"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/internal/platform/galgame/taxonomyid"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-const apiV1Prefix = "/api/v1"
-
-func galgamePathFromRequest(c fiber.Ctx) string {
-	return strings.TrimPrefix(c.OriginalURL(), apiV1Prefix)
+// EntryQuery is the window on an entry's works. The entry's name in the path is
+// for the reader's address bar: the id in the query is what finds it.
+type EntryQuery struct {
+	Name  string `path:"name"`
+	Page  int    `query:"page" default:"1" minimum:"1"`
+	Limit int    `query:"limit" default:"24" minimum:"1" maximum:"50"`
+	filter.Audience
+	filter.Tags
 }
 
-func (h *PatchHandler) GalgameTaxonomyDetailProxy(c fiber.Ctx) error {
-	exclude, appErr := utils.TagExclusionFromQuery(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
+func (q EntryQuery) members() (galgameClient.MemberQuery, error) {
+	exclude, err := q.Exclusion()
+	return galgameClient.MemberQuery{Page: q.Page, Limit: q.Limit, ContentLimit: q.ContentLimit, Exclude: exclude}, err
+}
+
+type tagInput struct {
+	EntryQuery
+	TagID string `query:"tag_id" doc:"The tag's catalog id; anything else is a 404"`
+}
+
+type tagPage struct {
+	Tag      *galgameClient.TagDetail `json:"tag"`
+	Galgames []enricher.GalgameCard   `json:"galgames"`
+	Total    int64                    `json:"total"`
+}
+
+func (h *PatchHandler) TagPage(ctx context.Context, in *tagInput) (httpapi.MovedOr[*tagPage], error) {
+	return entryPage(ctx, h, in.EntryQuery, in.TagID, h.galgame.TagPage, func(tag *galgameClient.TagDetail, cards []enricher.GalgameCard, total int64) *tagPage {
+		return &tagPage{Tag: tag, Galgames: cards, Total: total}
+	})
+}
+
+type companyInput struct {
+	EntryQuery
+	CompanyID string `query:"official_id" doc:"The company's catalog id; anything else is a 404"`
+}
+
+type companyPage struct {
+	Official *galgameClient.CompanyDetail `json:"official"`
+	Galgames []enricher.GalgameCard       `json:"galgames"`
+	Total    int64                        `json:"total"`
+}
+
+func (h *PatchHandler) CompanyPage(ctx context.Context, in *companyInput) (httpapi.MovedOr[*companyPage], error) {
+	return entryPage(ctx, h, in.EntryQuery, in.CompanyID, h.galgame.CompanyPage, func(company *galgameClient.CompanyDetail, cards []enricher.GalgameCard, total int64) *companyPage {
+		return &companyPage{Official: company, Galgames: cards, Total: total}
+	})
+}
+
+type seriesInput struct {
+	EntryQuery
+	SeriesID string `query:"series_id" doc:"The series' catalog id; anything else is a 404"`
+}
+
+type seriesPage struct {
+	Series   *galgameClient.SeriesDetail `json:"series"`
+	Galgames []enricher.GalgameCard      `json:"galgames"`
+	Total    int64                       `json:"total"`
+}
+
+func (h *PatchHandler) SeriesPage(ctx context.Context, in *seriesInput) (httpapi.MovedOr[*seriesPage], error) {
+	return entryPage(ctx, h, in.EntryQuery, in.SeriesID, h.galgame.SeriesPage, func(series *galgameClient.SeriesDetail, cards []enricher.GalgameCard, total int64) *seriesPage {
+		return &seriesPage{Series: series, Galgames: cards, Total: total}
+	})
+}
+
+func entryPage[D, P any](
+	ctx context.Context, h *PatchHandler, q EntryQuery, rawID string,
+	read func(context.Context, int64, galgameClient.MemberQuery) (*D, *galgameClient.Members, error),
+	page func(*D, []enricher.GalgameCard, int64) *P,
+) (httpapi.MovedOr[*P], error) {
+	var none httpapi.MovedOr[*P]
+	members, err := q.members()
+	if err != nil {
+		return none, err
 	}
-	raw, handled, err := h.galgame.TaxonomyBrowse(c.Context(), galgamePathFromRequest(c), exclude)
-	if !handled && err == nil {
-		return response.Error(c, errors.ErrNotFound("词条不存在"))
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || id <= 0 {
+		return none, errors.ErrNotFound("词条不存在")
+	}
+	detail, found, err := read(ctx, id, members)
+	if to, ok := galgameClient.MovedTarget(err); ok {
+		return httpapi.MovedOr[*P]{MovedTo: to}, nil
 	}
 	if err != nil {
-		if to, ok := galgameClient.MovedTarget(err); ok {
-			return c.JSON(response.Response{
-				Code: 0, Message: "OK", Data: fiber.Map{"moved_to": to},
-			})
-		}
-		return response.Upstream(c, err, "词条不存在")
+		return none, response.Upstream(ctx, err, "词条不存在")
 	}
+	return httpapi.MovedOr[*P]{Value: page(detail, h.memberCards(ctx, found.Items), found.Total)}, nil
+}
 
-	var envelope map[string]json.RawMessage
-	if jerr := json.Unmarshal(raw, &envelope); jerr != nil {
-		return c.JSON(response.Response{Code: 0, Message: "OK", Data: raw})
-	}
-
-	var galgameKey string
-	var briefs []galgameClient.GalgameBrief
-	for _, key := range []string{"galgame", "galgames", "items"} {
-		raw, ok := envelope[key]
-		if !ok {
-			continue
-		}
-		if jerr := json.Unmarshal(raw, &briefs); jerr == nil {
-			galgameKey = key
-			break
-		}
-	}
-	if galgameKey == "" {
-		return c.JSON(response.Response{Code: 0, Message: "OK", Data: raw})
-	}
-
+// memberCards lays this site's own pages over the works catalog listed.
+func (h *PatchHandler) memberCards(ctx context.Context, briefs []galgameClient.GalgameBrief) []enricher.GalgameCard {
 	ids := make([]int, 0, len(briefs))
 	for i := range briefs {
 		if briefs[i].ID > 0 {
 			ids = append(ids, briefs[i].ID)
 		}
 	}
-	localPatches, lerr := h.service.GetPatchesByIDs(c.Context(), ids)
-	if lerr != nil {
+	localPatches, err := h.service.GetPatchesByIDs(ctx, ids)
+	if err != nil {
 		slog.Warn("拉本地 patch 失败，将走 galgame 仅元信息的降级路径",
-			"error", lerr, "count", len(ids))
+			"error", err, "count", len(ids))
 	}
-	enriched := enricher.EnrichPatches(c.Context(), h.galgame, h.users, localPatches, "")
+	enriched := enricher.EnrichPatches(ctx, h.galgame, h.users, localPatches, "")
 	enrichedByID := make(map[int]enricher.GalgameCard, len(enriched))
 	for i := range enriched {
 		enrichedByID[enriched[i].ID] = enriched[i]
 	}
 
-	finalCards := make([]enricher.GalgameCard, 0, len(briefs))
+	cards := make([]enricher.GalgameCard, 0, len(briefs))
 	for i := range briefs {
-		if card, ok := enrichedByID[briefs[i].ID]; ok {
-			// The shelf comes from the taxonomy read, not the re-hydrate: this
-			// enrichment runs with no content limit (the catalog read above
-			// already picked the rows), and a shelf built that way printed 拔作
-			// to a reader browsing 全年龄.
-			card.Facet = briefs[i].Facet
-			finalCards = append(finalCards, card)
+		card, ok := enrichedByID[briefs[i].ID]
+		if !ok {
+			cards = append(cards, enricher.CardFromBrief(&briefs[i]))
 			continue
 		}
-		finalCards = append(finalCards, enricher.CardFromBrief(&briefs[i]))
+		// The shelf comes from the taxonomy read, not the re-hydrate: this
+		// enrichment runs with no content limit (the catalog read above already
+		// picked the rows), and a shelf built that way printed 拔作 to a reader
+		// browsing 全年龄.
+		card.Facet = briefs[i].Facet
+		cards = append(cards, card)
 	}
-
-	cardsJSON, merr := json.Marshal(finalCards)
-	if merr != nil {
-		return c.JSON(response.Response{Code: 0, Message: "OK", Data: raw})
-	}
-	if galgameKey != "galgames" {
-		delete(envelope, galgameKey)
-	}
-	envelope["galgames"] = cardsJSON
-
-	out, merr2 := json.Marshal(envelope)
-	if merr2 != nil {
-		return c.JSON(response.Response{Code: 0, Message: "OK", Data: raw})
-	}
-	return c.JSON(response.Response{Code: 0, Message: "OK", Data: json.RawMessage(out)})
+	return cards
 }
 
-func (h *PatchHandler) ResolveTaxonomyID(c fiber.Ctx) error {
-	kind := c.Params("kind")
-	id, err := strconv.Atoi(c.Params("id"))
-	if err != nil || id <= 0 {
-		return response.Error(c, errors.ErrBadRequest("id 必须是正整数"))
-	}
+type retiredEntryInput struct {
+	httpapi.PathID
+	Kind string `path:"kind" enum:"tag,official"`
+}
 
-	switch kind {
-	case "tag":
-		catalogID, verdict := taxonomyid.ResolveTag(id)
-		switch verdict {
+type catalogID struct {
+	CatalogID int64 `json:"catalog_id"`
+}
+
+func (h *PatchHandler) ResolveTaxonomyID(ctx context.Context, in *retiredEntryInput) (*catalogID, error) {
+	if in.Kind == "tag" {
+		switch id, verdict := taxonomyid.ResolveTag(in.ID); verdict {
 		case taxonomyid.Moved:
-			return response.OK(c, fiber.Map{"catalog_id": catalogID})
+			return &catalogID{CatalogID: int64(id)}, nil
 		case taxonomyid.Gone:
-			return c.Status(fiber.StatusGone).JSON(response.Response{
-				Code: 410, Message: "该标签已永久退役，没有对应的新词条",
-			})
+			return nil, errors.New(410, "该标签已永久退役，没有对应的新词条", 410)
 		}
-		return response.Error(c, errors.ErrNotFound("标签不存在"))
-
-	case "official":
-		catalogID, found, lErr := h.galgame.ResolveWikiLabel(c.Context(), id)
-		if lErr != nil {
-			return response.Upstream(c, lErr, "会社不存在")
-		}
-		if !found {
-			return response.Error(c, errors.ErrNotFound("会社不存在"))
-		}
-		return response.OK(c, fiber.Map{"catalog_id": catalogID})
+		return nil, errors.ErrNotFound("标签不存在")
 	}
-	return response.Error(c, errors.ErrBadRequest("未知的分类类型"))
+	id, found, err := h.galgame.ResolveWikiLabel(ctx, in.ID)
+	if err != nil {
+		return nil, response.Upstream(ctx, err, "会社不存在")
+	}
+	if !found {
+		return nil, errors.ErrNotFound("会社不存在")
+	}
+	return &catalogID{CatalogID: id}, nil
 }

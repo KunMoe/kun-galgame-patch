@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/message/dto"
@@ -14,9 +15,6 @@ import (
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/userclient"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type MessageHandler struct {
@@ -118,59 +116,48 @@ func (h *MessageHandler) attachSenders(ctx context.Context, msgs []userModel.Use
 	}
 }
 
-func (h *MessageHandler) GetMessages(c fiber.Ctx) error {
-	var req dto.GetMessageRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	user := middleware.MustGetUser(c)
-	messages, total, err := h.service.GetMessages(c.Context(), user.ID, req.Type, req.Page, req.Limit)
+func (h *MessageHandler) GetMessages(ctx context.Context, in *dto.GetMessageRequest) (response.Page[userModel.UserMessage], error) {
+	user := middleware.MustGetUser(ctx)
+	messages, total, err := h.service.GetMessages(ctx, user.ID, in.Type, in.Page, in.Limit)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return response.Page[userModel.UserMessage]{}, errors.ErrInternal("")
 	}
 
-	h.attachSenders(c.Context(), messages)
-	h.attachGalgameNames(c.Context(), messages)
-	return response.Paginated(c, messages, total)
+	h.attachSenders(ctx, messages)
+	h.attachGalgameNames(ctx, messages)
+	return response.PageOf(messages, total), nil
 }
 
-func (h *MessageHandler) GetAllMessages(c fiber.Ctx) error {
-	var req dto.GetMessageRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	user := middleware.MustGetUser(c)
-	messages, total, err := h.service.GetMessages(c.Context(), user.ID, "", req.Page, req.Limit)
+func (h *MessageHandler) GetAllMessages(ctx context.Context, in *dto.GetMessageRequest) (response.Page[userModel.UserMessage], error) {
+	user := middleware.MustGetUser(ctx)
+	messages, total, err := h.service.GetMessages(ctx, user.ID, "", in.Page, in.Limit)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return response.Page[userModel.UserMessage]{}, errors.ErrInternal("")
 	}
 
-	h.attachSenders(c.Context(), messages)
-	h.attachGalgameNames(c.Context(), messages)
-	return response.Paginated(c, messages, total)
+	h.attachSenders(ctx, messages)
+	h.attachGalgameNames(ctx, messages)
+	return response.PageOf(messages, total), nil
 }
 
-func (h *MessageHandler) GetUnreadTypes(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	types, err := h.service.GetUnreadTypes(c.Context(), user.ID)
+func (h *MessageHandler) GetUnreadTypes(ctx context.Context, _ *struct{}) ([]string, error) {
+	user := middleware.MustGetUser(ctx)
+	types, err := h.service.GetUnreadTypes(ctx, user.ID)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
-	return response.OK(c, types)
+	return types, nil
 }
 
-func (h *MessageHandler) MarkAsRead(c fiber.Ctx) error {
-	var req dto.ReadMessageRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+type markAsReadInput struct {
+	Body dto.ReadMessageRequest
+}
+
+func (h *MessageHandler) MarkAsRead(ctx context.Context, in *markAsReadInput) (httpapi.Message, error) {
+	user := middleware.MustGetUser(ctx)
+	if err := h.service.MarkAsRead(ctx, user.ID, in.Body.Type); err != nil {
+		return "", errors.ErrInternal("")
 	}
 
-	user := middleware.MustGetUser(c)
-	if err := h.service.MarkAsRead(c.Context(), user.ID, req.Type); err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-
-	return response.OKMessage(c, "Messages marked as read")
+	return "Messages marked as read", nil
 }

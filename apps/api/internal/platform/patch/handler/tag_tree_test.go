@@ -24,7 +24,7 @@ func TestTagDescendantsAnswerTheSubtree(t *testing.T) {
 	t.Cleanup(srv.Close)
 	h := New(nil, galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil)
 	ta := testutil.NewTestApp(t)
-	ta.App.Get("/tag/:tagId/descendants", h.TagDescendants)
+	h.Register(ta.Router)
 
 	resp := ta.Request(t, http.MethodGet, "/tag/6/descendants", "", "")
 	body := testutil.ReadBody(t, resp)

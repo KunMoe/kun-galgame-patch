@@ -3,12 +3,13 @@ package enforce
 import (
 	"context"
 	"errors"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 
 	"kun-galgame-patch-api/internal/platform/trust/dto"
 

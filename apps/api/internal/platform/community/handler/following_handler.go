@@ -1,16 +1,15 @@
 package handler
 
 import (
-	"strconv"
+	"context"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/community/following"
-	"kun-galgame-patch-api/pkg/errors"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
+	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type FollowingHandler struct {
@@ -21,95 +20,100 @@ func NewFollowingHandler(service *following.Service) *FollowingHandler {
 	return &FollowingHandler{service: service}
 }
 
-type feedPageQuery struct {
-	Cursor string `query:"cursor" validate:"max=512"`
-	Limit  int    `query:"limit" validate:"omitempty,min=1,max=50"`
+type FeedPageQuery struct {
+	Cursor string `query:"cursor" maxLength:"512"`
+	Limit  int    `query:"limit" minimum:"1" maximum:"50"`
 }
 
 type seenRequest struct {
-	At *time.Time `json:"at"`
+	At *time.Time `json:"at" required:"false"`
 }
 
 type activitySettingRequest struct {
-	Hidden *bool `json:"hidden" validate:"required"`
+	Hidden *bool `json:"hidden" nullable:"false"`
 }
 
-func feedLimit(c fiber.Ctx) string {
-	return following.FeedLimit(utils.ContentLimitFromQuery(c))
+type groupsInput struct {
+	FeedPageQuery
+	filter.Audience
 }
 
-func (h *FollowingHandler) Groups(c fiber.Ctx) error {
-	var q feedPageQuery
-	if err := utils.ParseQueryAndValidate(c, &q); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	user := middleware.MustGetUser(c)
-	page, err := h.service.Groups(c.Context(), user.ID, q.Cursor, q.Limit, feedLimit(c))
+func (h *FollowingHandler) Groups(ctx context.Context, in *groupsInput) (*following.Page, error) {
+	user := middleware.MustGetUser(ctx)
+	page, err := h.service.Groups(ctx, user.ID, in.Cursor, in.Limit, following.FeedLimit(in.ContentLimit))
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	return response.OK(c, page)
+	return page, nil
 }
 
-func (h *FollowingHandler) GroupItems(c fiber.Ctx) error {
-	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
-	if err != nil || id <= 0 {
-		return response.Error(c, errors.ErrBadRequest("invalid group id"))
-	}
-	var q feedPageQuery
-	if err := utils.ParseQueryAndValidate(c, &q); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	user := middleware.MustGetUser(c)
-	page, err := h.service.GroupItems(c.Context(), user.ID, id, q.Cursor, q.Limit, feedLimit(c))
-	if err != nil {
-		return response.Upstream(c, err, "这组动态已不存在")
-	}
-	return response.OK(c, page)
+type groupItemsInput struct {
+	FeedPageQuery
+	filter.Audience
+	httpapi.PathID64
 }
 
-func (h *FollowingHandler) ActivitySetting(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	setting, err := h.service.ActivitySetting(c.Context(), user.ID)
+func (h *FollowingHandler) GroupItems(ctx context.Context, in *groupItemsInput) (*following.ItemPage, error) {
+	user := middleware.MustGetUser(ctx)
+	page, err := h.service.GroupItems(ctx, user.ID, in.ID, in.Cursor, in.Limit, following.FeedLimit(in.ContentLimit))
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "这组动态已不存在")
 	}
-	return response.OK(c, setting)
+	return page, nil
 }
 
-func (h *FollowingHandler) SetActivitySetting(c fiber.Ctx) error {
-	var req activitySettingRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	user := middleware.MustGetUser(c)
-	setting, err := h.service.SetActivityHidden(c.Context(), user.ID, *req.Hidden)
+func (h *FollowingHandler) ActivitySetting(ctx context.Context, _ *struct{}) (*communityclient.ActivitySetting, error) {
+	user := middleware.MustGetUser(ctx)
+	setting, err := h.service.ActivitySetting(ctx, user.ID)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	return response.OK(c, setting)
+	return setting, nil
 }
 
-func (h *FollowingHandler) Unseen(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	n, err := h.service.Unseen(c.Context(), user.ID, feedLimit(c))
-	if err != nil {
-		return response.Upstream(c, err, "")
-	}
-	return response.OK(c, fiber.Map{"unseen_count": n})
+type setActivitySettingInput struct {
+	Body activitySettingRequest
 }
 
-func (h *FollowingHandler) MarkSeen(c fiber.Ctx) error {
-	var req seenRequest
-	if len(c.Body()) > 0 {
-		if err := utils.ParseAndValidate(c, &req); err != nil {
-			return response.Error(c, errors.ErrBadRequest(err.Error()))
-		}
-	}
-	user := middleware.MustGetUser(c)
-	at, err := h.service.MarkSeen(c.Context(), user.ID, req.At)
+func (h *FollowingHandler) SetActivitySetting(ctx context.Context, in *setActivitySettingInput) (*communityclient.ActivitySetting, error) {
+	user := middleware.MustGetUser(ctx)
+	setting, err := h.service.SetActivityHidden(ctx, user.ID, *in.Body.Hidden)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	return response.OK(c, fiber.Map{"seen_at": at})
+	return setting, nil
+}
+
+type unseenCount struct {
+	UnseenCount int `json:"unseen_count"`
+}
+
+func (h *FollowingHandler) Unseen(ctx context.Context, in *filter.Audience) (*unseenCount, error) {
+	user := middleware.MustGetUser(ctx)
+	n, err := h.service.Unseen(ctx, user.ID, following.FeedLimit(in.ContentLimit))
+	if err != nil {
+		return nil, response.Upstream(ctx, err, "")
+	}
+	return &unseenCount{UnseenCount: n}, nil
+}
+
+type seenAt struct {
+	SeenAt time.Time `json:"seen_at"`
+}
+
+type markSeenInput struct {
+	Body *seenRequest
+}
+
+func (h *FollowingHandler) MarkSeen(ctx context.Context, in *markSeenInput) (*seenAt, error) {
+	var at *time.Time
+	if in.Body != nil {
+		at = in.Body.At
+	}
+	user := middleware.MustGetUser(ctx)
+	seen, err := h.service.MarkSeen(ctx, user.ID, at)
+	if err != nil {
+		return nil, response.Upstream(ctx, err, "")
+	}
+	return &seenAt{SeenAt: seen}, nil
 }

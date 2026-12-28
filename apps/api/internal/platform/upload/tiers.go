@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"kun-galgame-patch-api/internal/constants"
 	"kun-galgame-patch-api/internal/middleware"
 	settingService "kun-galgame-patch-api/internal/platform/setting/service"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 const tiersSettingKey = "upload_tiers"
@@ -43,14 +40,12 @@ var DefaultTiers = Tiers{
 	Admin:     TierSetting{MaxFileGiB: 20, DailyGiB: 0},
 }
 
-const oneGiBBytes int64 = 1024 * 1024 * 1024
-
-func (t TierSetting) tier() constants.UploadTier {
-	daily := constants.UnlimitedDailyUpload
+func (t TierSetting) tier() Tier {
+	daily := UnlimitedDailyUpload
 	if t.DailyGiB > 0 {
-		daily = int64(t.DailyGiB) * oneGiBBytes
+		daily = int64(t.DailyGiB) * oneGiB
 	}
-	return constants.UploadTier{MaxFileSize: int64(t.MaxFileGiB) * oneGiBBytes, DailyLimit: daily}
+	return Tier{MaxFileSize: int64(t.MaxFileGiB) * oneGiB, DailyLimit: daily}
 }
 
 func (t TierSetting) validate(role string) error {
@@ -130,15 +125,15 @@ func (s *TierStore) Save(ctx context.Context, t Tiers, updatedBy int) error {
 	return s.settings.SetString(ctx, tiersSettingKey, string(raw), updatedBy)
 }
 
-func (s *TierStore) For(c fiber.Ctx) constants.UploadTier {
-	t := s.Load(c.Context())
+func (s *TierStore) For(ctx context.Context) Tier {
+	t := s.Load(ctx)
 	switch {
 	// ast-grep-ignore: staff-power-through-permission -- an upload quota tier follows the role, it grants no power
-	case middleware.IsAdmin(c):
+	case middleware.IsAdmin(ctx):
 		return t.Admin.tier()
-	case middleware.HasRole(c, "moderator"):
+	case middleware.HasRole(ctx, "moderator"):
 		return t.Moderator.tier()
-	case middleware.HasRole(c, "creator"):
+	case middleware.HasRole(ctx, "creator"):
 		return t.Creator.tier()
 	default:
 		return t.User.tier()

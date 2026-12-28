@@ -8,12 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/testutil"
+
 	"kun-galgame-patch-api/internal/platform/community/following"
 	"kun-galgame-patch-api/pkg/communityclient"
-	"kun-galgame-patch-api/pkg/response"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type communityCall struct {
@@ -21,7 +19,7 @@ type communityCall struct {
 }
 
 // Bodies as infra's community service writes them (handler/errors.go mapErr).
-func followingApp(t *testing.T, status int, body string) (*fiber.App, *[]communityCall) {
+func followingApp(t *testing.T, status int, body string) (*testutil.TestApp, *[]communityCall) {
 	t.Helper()
 	var calls []communityCall
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,30 +34,15 @@ func followingApp(t *testing.T, status int, body string) (*fiber.App, *[]communi
 	community := communityclient.New(communityclient.Config{BaseURL: srv.URL, ClientID: "moyu", ClientSecret: "secret"})
 	h := NewFollowingHandler(following.New(community, nil))
 
-	app := fiber.New()
-	app.Use(func(c fiber.Ctx) error {
-		c.Locals("user", &middleware.UserInfo{ID: 3})
-		return c.Next()
-	})
-	app.Get("/community/following/group/:id", h.GroupItems)
-	app.Get("/community/activity-settings", h.ActivitySetting)
-	app.Put("/community/activity-settings", h.SetActivitySetting)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 	return app, &calls
 }
 
-func send(t *testing.T, app *fiber.App, method, path, body string) (int, response.Response) {
+func send(t *testing.T, app *testutil.TestApp, method, path, body string) (int, testutil.Answer) {
 	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	res, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out response.Response
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
-		t.Fatal(err)
-	}
-	return res.StatusCode, out
+	res := app.Request(t, method, path, body, app.CreateTestSession(t, 3))
+	return res.StatusCode, testutil.ParseResponse(t, res)
 }
 
 // The /following page drops a group whose expand answers 40400: its author

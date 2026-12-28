@@ -3,26 +3,24 @@ package rating
 import (
 	"context"
 	stderrors "errors"
+	"net/http"
 	"slices"
-	"strconv"
 	"unicode/utf8"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/pkg/catalogv2"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/perm"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/upstream"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 const (
 	summaryMaxRunes = 2000
 	minutesMax      = 60000
-	listLimit       = 10
 )
 
 var (
@@ -44,115 +42,93 @@ func NewHandler(service *Service, galgame Galgames) *Handler {
 	return &Handler{service: service, galgame: galgame}
 }
 
-type listQuery struct {
-	Page  int `query:"page" validate:"omitempty,min=1,max=1000"`
-	Limit int `query:"limit" validate:"omitempty,min=1,max=50"`
+type ListQuery struct {
+	Page  int `query:"page" default:"1" minimum:"1" maximum:"1000"`
+	Limit int `query:"limit" default:"10" minimum:"1" maximum:"50"`
 }
 
 type ratingRequest struct {
-	Overall      int                      `json:"overall"`
-	Recommend    string                   `json:"recommend"`
-	SpoilerLevel string                   `json:"spoiler_level"`
-	ShortSummary string                   `json:"short_summary"`
-	AspectScores *catalogv2.RatingAspects `json:"aspect_scores"`
+	Overall      int                      `json:"overall" required:"false"`
+	Recommend    string                   `json:"recommend" required:"false"`
+	SpoilerLevel string                   `json:"spoiler_level" required:"false"`
+	ShortSummary string                   `json:"short_summary" required:"false"`
+	AspectScores *catalogv2.RatingAspects `json:"aspect_scores" required:"false"`
 }
 
 type recordRequest struct {
-	PlayState string         `json:"play_state"`
-	Minutes   int            `json:"minutes"`
-	Rating    *ratingRequest `json:"rating"`
-}
-
-func workIDParam(c fiber.Ctx) (int64, *errors.AppError) {
-	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, errors.ErrBadRequest("无效的游戏 ID")
-	}
-	return id, nil
+	PlayState string         `json:"play_state" required:"false"`
+	Minutes   int            `json:"minutes" required:"false"`
+	Rating    *ratingRequest `json:"rating" required:"false"`
 }
 
 // rating.delete_any is admin-only by baseline: the delete removes the rating
 // from every NextMoe site, which IsModerator once offered to every moyu site
 // moderator.
-func viewerOf(c fiber.Ctx) Viewer {
-	return Viewer{ID: middleware.GetUserID(c), Admin: middleware.Can(c, perm.RatingDeleteAny)}
+func viewerOf(ctx context.Context) Viewer {
+	return Viewer{ID: middleware.GetUserID(ctx), Admin: middleware.Can(ctx, perm.RatingDeleteAny)}
 }
 
 // visible answers the work page's own question: a reader whose content limit
 // hides the work does not see its ratings either.
-func (h *Handler) visible(c fiber.Ctx, workID int64) bool {
-	cl := utils.ContentLimitForListBrowse(c)
-	if cl == "" || h.galgame == nil {
+func (h *Handler) visible(ctx context.Context, workID int64, contentLimit string) bool {
+	if h.galgame == nil {
 		return true
 	}
-	briefs, err := h.galgame.GalgameBatch(c.Context(), []int{int(workID)}, cl)
+	briefs, err := h.galgame.GalgameBatch(ctx, []int{int(workID)}, contentLimit)
 	return err == nil && len(briefs) > 0
 }
 
-func (h *Handler) List(c fiber.Ctx) error {
-	workID, appErr := workIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	if !h.visible(c, workID) {
-		return response.Error(c, errors.ErrNotFound("游戏不存在"))
-	}
-	var q listQuery
-	if err := utils.ParseQueryAndValidate(c, &q); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	page, limit := max(q.Page, 1), q.Limit
-	if limit == 0 {
-		limit = listLimit
-	}
-	items, total, err := h.service.List(c.Context(), workID, viewerOf(c), (page-1)*limit, limit)
-	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-	return response.Paginated(c, items, total)
+type listInput struct {
+	httpapi.PathID64
+	ListQuery
+	filter.Audience
 }
 
-func (h *Handler) GetRecord(c fiber.Ctx) error {
-	workID, appErr := workIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
+func (h *Handler) List(ctx context.Context, in *listInput) (response.Page[Item], error) {
+	if !h.visible(ctx, in.ID, in.Limited()) {
+		return response.Page[Item]{}, errors.ErrNotFound("游戏不存在")
 	}
-	rec, err := h.service.Record(c.Context(), middleware.GetAccessToken(c), workID)
+	items, total, err := h.service.List(ctx, in.ID, viewerOf(ctx), (in.Page-1)*in.Limit, in.Limit)
 	if err != nil {
-		return fail(c, err)
+		return response.Page[Item]{}, errors.ErrInternal("")
 	}
-	return response.OK(c, rec)
+	return response.PageOf(items, total), nil
 }
 
-func (h *Handler) PutRecord(c fiber.Ctx) error {
-	workID, appErr := workIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	var req recordRequest
-	if err := c.Bind().JSON(&req); err != nil {
-		return response.Error(c, errors.ErrBadRequest("请求参数错误"))
-	}
-	in, appErr := recordInputOf(req)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	rec, err := h.service.PutRecord(c.Context(), middleware.GetAccessToken(c), middleware.MustGetUser(c).ID, workID, in)
+func (h *Handler) GetRecord(ctx context.Context, in *httpapi.PathID64) (*Record, error) {
+	rec, err := h.service.Record(ctx, middleware.GetAccessToken(ctx), in.ID)
 	if err != nil {
-		return fail(c, err)
+		return nil, fail(ctx, err)
 	}
-	return response.OK(c, rec)
+	return rec, nil
 }
 
-func (h *Handler) Delete(c fiber.Ctx) error {
-	id, err := strconv.ParseInt(c.Params("ratingId"), 10, 64)
-	if err != nil || id <= 0 {
-		return response.Error(c, errors.ErrBadRequest("无效的评分 ID"))
+type putRecordInput struct {
+	httpapi.PathID64
+	Body recordRequest
+}
+
+func (h *Handler) PutRecord(ctx context.Context, in *putRecordInput) (*Record, error) {
+	record, refused := recordInputOf(in.Body)
+	if refused != nil {
+		return nil, refused
 	}
-	if err := h.service.Delete(c.Context(), middleware.GetAccessToken(c), viewerOf(c), id); err != nil {
-		return fail(c, err)
+	rec, err := h.service.PutRecord(ctx, middleware.GetAccessToken(ctx), middleware.MustGetUser(ctx).ID, in.ID, record)
+	if err != nil {
+		return nil, fail(ctx, err)
 	}
-	return response.OKMessage(c, "已删除评分")
+	return rec, nil
+}
+
+type deleteInput struct {
+	httpapi.PathID64
+}
+
+func (h *Handler) Delete(ctx context.Context, in *deleteInput) (httpapi.Message, error) {
+	if err := h.service.Delete(ctx, middleware.GetAccessToken(ctx), viewerOf(ctx), in.ID); err != nil {
+		return "", fail(ctx, err)
+	}
+	return "已删除评分", nil
 }
 
 func recordInputOf(req recordRequest) (RecordInput, *errors.AppError) {
@@ -196,25 +172,25 @@ func recordInputOf(req recordRequest) (RecordInput, *errors.AppError) {
 	return in, nil
 }
 
-func fail(c fiber.Ctx, err error) error {
+func fail(ctx context.Context, err error) error {
 	switch {
 	case stderrors.Is(err, ErrNotFound):
-		return response.Error(c, errors.ErrNotFound("评分不存在或已被删除"))
+		return errors.ErrNotFound("评分不存在或已被删除")
 	case stderrors.Is(err, ErrNotAuthor):
-		return response.Error(c, errors.ErrForbidden())
+		return errors.ErrForbidden()
 	case stderrors.Is(err, ErrContentRejected):
-		return response.Error(c, errors.ErrValidation("短评未通过内容审核，请修改后再提交"))
+		return errors.ErrValidation("短评未通过内容审核，请修改后再提交")
 	case stderrors.Is(err, catalogv2.ErrNoAccessToken):
-		return response.Error(c, errors.ErrUnauthorized())
+		return errors.ErrUnauthorized()
 	case catalogv2.ReauthRequired(err):
-		return response.Error(c, errors.ErrCatalogReauthRequired("鲲 Galgame 论坛数据拒绝了当前登录凭证，请退出登录后重新登录一次"))
+		return errors.ErrCatalogReauthRequired("鲲 Galgame 论坛数据拒绝了当前登录凭证，请退出登录后重新登录一次")
 	}
 	if e, ok := upstream.As(err); ok && e.Code == "PERMISSION_REQUIRED" {
-		return response.Error(c, errors.New(40300,
-			"无权限：删除他人的评分需要鲲 Galgame 论坛数据的评分管理权限", fiber.StatusForbidden))
+		return errors.New(40300,
+			"无权限：删除他人的评分需要鲲 Galgame 论坛数据的评分管理权限", http.StatusForbidden)
 	}
 	if upstream.KindOf(err) == upstream.NotFound {
-		return response.Error(c, errors.ErrNotFound("鲲 Galgame 论坛数据里没有这个游戏"))
+		return errors.ErrNotFound("鲲 Galgame 论坛数据里没有这个游戏")
 	}
-	return response.Upstream(c, err, "")
+	return response.Upstream(ctx, err, "")
 }

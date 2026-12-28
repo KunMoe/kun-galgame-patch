@@ -5,19 +5,18 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"log/slog"
-	"strconv"
+	"net/http"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/platform/trust"
 	"kun-galgame-patch-api/internal/platform/trust/dto"
 	"kun-galgame-patch-api/internal/platform/trust/service"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/trustclient"
 	"kun-galgame-patch-api/pkg/upstream"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type Enforcer interface {
@@ -42,65 +41,64 @@ func NewTrustHandler(
 	}
 }
 
-var errTrustDisabled = errors.New(50300, "举报服务暂未启用", fiber.StatusServiceUnavailable)
+var errTrustDisabled = errors.New(50300, "举报服务暂未启用", http.StatusServiceUnavailable)
 
-func (h *TrustHandler) GetReasons(c fiber.Ctx) error {
-	reasons, err := h.trustService.Reasons(c.Context())
+func (h *TrustHandler) GetReasons(ctx context.Context, _ *struct{}) ([]trust.ReportReason, error) {
+	reasons, err := h.trustService.Reasons(ctx)
 	if err != nil {
-		return response.Upstream(c, err, "")
+		return nil, response.Upstream(ctx, err, "")
 	}
-	return response.OK(c, reasons)
+	return reasons, nil
 }
 
-func (h *TrustHandler) SubmitReport(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
+type submitReportInput struct {
+	Body dto.SubmitReportRequest
+}
 
-	var req dto.SubmitReportRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
+func (h *TrustHandler) SubmitReport(ctx context.Context, in *submitReportInput) (*dto.SubmitReportResponse, error) {
+	user := middleware.MustGetUser(ctx)
 
-	res, err := h.trustService.SubmitReport(c.Context(), user.ID, &req)
+	res, err := h.trustService.SubmitReport(ctx, user.ID, &in.Body)
 	switch {
 	case err == nil:
-		return response.OK(c, res)
+		return res, nil
 	case stderrors.Is(err, trustclient.ErrNotConfigured):
-		return response.Error(c, errTrustDisabled)
+		return nil, errTrustDisabled
 	case upstream.KindOf(err) == upstream.RateLimited:
-		return response.Error(c, errors.ErrTooManyRequests("举报过于频繁，请稍后再试"))
+		return nil, errors.ErrTooManyRequests("举报过于频繁，请稍后再试")
 	}
-	return response.Upstream(c, err, "举报原因或内容链接无效，请刷新后重试")
+	return nil, response.Upstream(ctx, err, "举报原因或内容链接无效，请刷新后重试")
 }
 
-func (h *TrustHandler) Callback(c fiber.Ctx) error {
-	body := c.Request().Body()
-	if !trustclient.VerifyCallbackSignature(
-		h.callbackSecret,
-		c.Get("X-Trust-Timestamp"),
-		c.Get("X-Trust-Signature"),
-		body,
-		time.Now(),
-	) {
-		return response.Error(c, errors.ErrUnauthorized())
+type callbackInput struct {
+	Timestamp string `header:"X-Trust-Timestamp"`
+	Signature string `header:"X-Trust-Signature"`
+	RawBody   []byte
+	Body      dto.TrustCallback
+}
+
+type callbackAccepted struct {
+	OK bool `json:"ok"`
+}
+
+func (h *TrustHandler) Callback(ctx context.Context, in *callbackInput) (*callbackAccepted, error) {
+	if !trustclient.VerifyCallbackSignature(h.callbackSecret, in.Timestamp, in.Signature, in.RawBody, time.Now()) {
+		return nil, errors.ErrUnauthorized()
 	}
 
-	var cb dto.TrustCallback
-	if err := json.Unmarshal(body, &cb); err != nil {
-		return response.Error(c, errors.ErrBadRequest("回调内容无效"))
-	}
-
-	if err := h.enforce.Apply(c.Context(), cb); err != nil {
+	cb := in.Body
+	if err := h.enforce.Apply(ctx, cb); err != nil {
 		slog.Error("trust disposition not applied; infra will redeliver it",
 			"disposition_id", cb.DispositionID, "subject_kind", cb.SubjectKind,
 			"subject_id", cb.SubjectID, "action", cb.Action, "error", err)
-		return response.Error(c, errors.ErrInternal("处置执行失败"))
+		return nil, errors.ErrInternal("处置执行失败")
 	}
-	return response.OK(c, fiber.Map{"ok": true})
+	return &callbackAccepted{OK: true}, nil
 }
 
-func adminFailure(c fiber.Ctx, err error) error {
+func adminFailure(ctx context.Context, err error) error {
 	if stderrors.Is(err, trustclient.ErrNotConfigured) {
-		return response.Error(c, errors.New(50300, "审核服务暂未启用", fiber.StatusServiceUnavailable))
+		return errors.New(50300, "审核服务暂未启用", http.StatusServiceUnavailable)
 	}
 	msg := ""
 	switch upstream.KindOf(err) {
@@ -110,59 +108,54 @@ func adminFailure(c fiber.Ctx, err error) error {
 		msg = "该条目状态已变化，请刷新后重试"
 	case upstream.Rejected:
 		msg = "处置参数无效"
-		if e, _ := upstream.As(err); e != nil && e.Status == fiber.StatusForbidden {
+		if e, _ := upstream.As(err); e != nil && e.Status == http.StatusForbidden {
 			msg = "没有审核队列的权限"
 		}
 	}
-	return response.Upstream(c, err, msg)
+	return response.Upstream(ctx, err, msg)
 }
 
-func (h *TrustHandler) ListReviewItems(c fiber.Ctx) error {
-	req := &dto.ListReviewItemsRequest{
-		Status: fiber.Query(c, "status", -1),
-		Source: fiber.Query(c, "source", -1),
-		Page:   max(fiber.Query(c, "page", 1), 1),
-		Limit:  min(max(fiber.Query(c, "limit", 30), 1), 200),
-	}
-	data, err := h.trustService.ListReviewItems(c.Context(), middleware.GetAccessToken(c), req)
+func (h *TrustHandler) ListReviewItems(ctx context.Context, in *dto.ListReviewItemsRequest) (json.RawMessage, error) {
+	data, err := h.trustService.ListReviewItems(ctx, middleware.GetAccessToken(ctx), in)
 	if err != nil {
-		return adminFailure(c, err)
+		return nil, adminFailure(ctx, err)
 	}
-	return response.OK(c, data)
+	return data, nil
 }
 
-func (h *TrustHandler) GetReviewItem(c fiber.Ctx) error {
-	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
-	if err != nil {
-		return response.Error(c, errors.ErrBadRequest("无效的条目 ID"))
-	}
-	data, err := h.trustService.GetReviewItem(c.Context(), middleware.GetAccessToken(c), id)
-	if err != nil {
-		return adminFailure(c, err)
-	}
-	return response.OK(c, data)
+type getReviewItemInput struct {
+	httpapi.PathID64
 }
 
-func (h *TrustHandler) ClaimReviewItem(c fiber.Ctx) error {
-	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+func (h *TrustHandler) GetReviewItem(ctx context.Context, in *getReviewItemInput) (json.RawMessage, error) {
+	data, err := h.trustService.GetReviewItem(ctx, middleware.GetAccessToken(ctx), in.ID)
 	if err != nil {
-		return response.Error(c, errors.ErrBadRequest("无效的条目 ID"))
+		return nil, adminFailure(ctx, err)
 	}
-	data, err := h.trustService.ClaimReviewItem(c.Context(), middleware.GetAccessToken(c), id)
-	if err != nil {
-		return adminFailure(c, err)
-	}
-	return response.OK(c, data)
+	return data, nil
 }
 
-func (h *TrustHandler) DecideReviewItem(c fiber.Ctx) error {
-	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+type claimReviewItemInput struct {
+	httpapi.PathID64
+}
+
+func (h *TrustHandler) ClaimReviewItem(ctx context.Context, in *claimReviewItemInput) (json.RawMessage, error) {
+	data, err := h.trustService.ClaimReviewItem(ctx, middleware.GetAccessToken(ctx), in.ID)
 	if err != nil {
-		return response.Error(c, errors.ErrBadRequest("无效的条目 ID"))
+		return nil, adminFailure(ctx, err)
 	}
-	data, err := h.trustService.DecideReviewItem(c.Context(), middleware.GetAccessToken(c), id, c.Body())
+	return data, nil
+}
+
+type decideReviewItemInput struct {
+	httpapi.PathID64
+	Body json.RawMessage `doc:"The decision, in the trust service's own vocabulary"`
+}
+
+func (h *TrustHandler) DecideReviewItem(ctx context.Context, in *decideReviewItemInput) (json.RawMessage, error) {
+	data, err := h.trustService.DecideReviewItem(ctx, middleware.GetAccessToken(ctx), in.ID, in.Body)
 	if err != nil {
-		return adminFailure(c, err)
+		return nil, adminFailure(ctx, err)
 	}
-	return response.OK(c, data)
+	return data, nil
 }

@@ -8,15 +8,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"kun-galgame-patch-api/pkg/config"
 	"kun-galgame-patch-api/pkg/errors"
+	"kun-galgame-patch-api/pkg/reqinfo"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/upstream"
 
-	"github.com/gofiber/fiber/v3"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -40,11 +39,10 @@ var oauthRefreshHTTP = &http.Client{Timeout: 10 * time.Second}
 // session that is over: absent, logged out, or refused as invalid_grant. A
 // transient refresh failure used to answer it too, which the frontend turned
 // into a logout.
-func liveSession(c fiber.Ctx, rdb *redis.Client, oauthCfg config.OAuthConfig, sessionID string) (*SessionData, error) {
-	ctx := c.Context()
-	session, err := readSession(ctx, rdb, sessionID)
+func (g *Guard) liveSession(ctx context.Context, w http.ResponseWriter, sessionID string) (*SessionData, error) {
+	session, err := readSession(ctx, g.rdb, sessionID)
 	if stderrors.Is(err, errSessionUndecodable) {
-		clearSessionCookie(c)
+		http.SetCookie(w, sessionCookie("", -1))
 	}
 	if err != nil {
 		return nil, err
@@ -54,23 +52,18 @@ func liveSession(c fiber.Ctx, rdb *redis.Client, oauthCfg config.OAuthConfig, se
 	switch {
 	case session.OAuthExpiresAt == 0:
 	case now >= session.OAuthExpiresAt:
-		err := refreshOAuthToken(ctx, rdb, oauthCfg, sessionID, session)
+		err := refreshOAuthToken(ctx, g.rdb, g.oauth, sessionID, session)
 		if stderrors.Is(err, errRefreshLockContended) {
-			err = waitForRefreshedSession(ctx, rdb, sessionID, session)
+			err = waitForRefreshedSession(ctx, g.rdb, sessionID, session)
 		}
 		if stderrors.Is(err, errNoSession) {
-			clearSessionCookie(c)
+			http.SetCookie(w, sessionCookie("", -1))
 		}
 		if err != nil {
 			return nil, err
 		}
 	case now >= session.OAuthExpiresAt-refreshAheadOfExp:
-		// fiber hands out cookie values that alias the request buffer. The refresh
-		// returns after the handler, when that buffer holds the next request on the
-		// connection, so the uncloned id wrote this reader into another reader's
-		// session: the 2026-10-22 account swaps.
-		// ast-grep-ignore: no-go-in-fiber-handler -- the id is cloned at the call
-		go refreshInBackground(rdb, oauthCfg, strings.Clone(sessionID), *session)
+		go refreshInBackground(g.rdb, g.oauth, sessionID, *session)
 	}
 	return session, nil
 }
@@ -107,15 +100,16 @@ func dropUndecodableSession(ctx context.Context, rdb *redis.Client, sessionID st
 	return errSessionUndecodable
 }
 
-func sessionFailure(c fiber.Ctx, err error) error {
+func sessionFailure(ctx context.Context, err error) *errors.AppError {
 	if _, ok := upstream.As(err); ok {
-		return response.Upstream(c, err, "")
+		return response.Upstream(ctx, err, "")
 	}
-	slog.Error("session unusable", "method", c.Method(), "path", c.Path(), "error", err)
+	req := reqinfo.From(ctx)
+	slog.Error("session unusable", "method", req.Method, "path", req.Path, "error", err)
 	if stderrors.Is(err, errSessionStore) {
-		return response.Error(c, errors.New(50300, "会话服务暂不可用，请稍后再试", fiber.StatusServiceUnavailable))
+		return errors.New(50300, "会话服务暂不可用，请稍后再试", http.StatusServiceUnavailable)
 	}
-	return response.Error(c, errors.ErrInternal(""))
+	return errors.ErrInternal("")
 }
 
 func refreshInBackground(rdb *redis.Client, oauthCfg config.OAuthConfig, sessionID string, session SessionData) {

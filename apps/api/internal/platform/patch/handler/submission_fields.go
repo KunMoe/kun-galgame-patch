@@ -45,16 +45,16 @@ func registryLang(form string) (string, bool) {
 }
 
 type SubmissionForm struct {
-	NameZhCn         string `json:"name_zh_cn"`
-	NameZhTw         string `json:"name_zh_tw"`
-	NameJaJp         string `json:"name_ja_jp"`
-	NameEnUs         string `json:"name_en_us"`
-	IntroZhCn        string `json:"intro_zh_cn"`
-	Aliases          string `json:"aliases"`
-	ContentLimit     string `json:"content_limit"`
-	AgeLimit         string `json:"age_limit"`
-	OriginalLanguage string `json:"original_language"`
-	SubmitKey        string `json:"submit_key"`
+	NameZhCn         string `json:"name_zh_cn" required:"false"`
+	NameZhTw         string `json:"name_zh_tw" required:"false"`
+	NameJaJp         string `json:"name_ja_jp" required:"false"`
+	NameEnUs         string `json:"name_en_us" required:"false"`
+	IntroZhCn        string `json:"intro_zh_cn" required:"false"`
+	Aliases          string `json:"aliases" required:"false"`
+	ContentLimit     string `json:"content_limit" required:"false"`
+	AgeLimit         string `json:"age_limit" required:"false"`
+	OriginalLanguage string `json:"original_language" required:"false"`
+	SubmitKey        string `json:"submit_key" required:"false"`
 }
 
 func (f *SubmissionForm) nameFor(form string) string {

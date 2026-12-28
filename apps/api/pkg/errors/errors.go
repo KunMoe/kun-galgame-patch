@@ -1,15 +1,43 @@
 package errors
 
-import "github.com/gofiber/fiber/v3"
+import (
+	"net/http"
+	"strconv"
+	"time"
+)
 
+// AppError is a rejection on the wire: the same envelope a success travels in,
+// with a non-zero code. huma writes it as it stands.
 type AppError struct {
-	Code       int    `json:"code"`
-	Message    string `json:"message"`
-	HTTPStatus int    `json:"-"`
+	Code       int           `json:"code" doc:"The site's error code"`
+	Message    string        `json:"message" doc:"Shown to the reader as is"`
+	Data       any           `json:"data" doc:"Null, except on a deleted work"`
+	HTTPStatus int           `json:"-"`
+	RetryAfter time.Duration `json:"-"`
 }
 
 func (e *AppError) Error() string {
 	return e.Message
+}
+
+func (e *AppError) GetStatus() int { return e.HTTPStatus }
+
+func (e *AppError) GetHeaders() http.Header {
+	h := http.Header{}
+	if e.RetryAfter > 0 {
+		h.Set("Retry-After", strconv.Itoa(int(e.RetryAfter.Seconds())))
+	}
+	return h
+}
+
+// ContentType keeps huma from labelling the envelope application/problem+json.
+func (e *AppError) ContentType(string) string { return "application/json" }
+
+// WithData is for the one rejection that explains itself: a deleted work's page
+// carries why and when catalog deleted it.
+func (e *AppError) WithData(data any) *AppError {
+	e.Data = data
+	return e
 }
 
 func New(code int, message string, httpStatus int) *AppError {
@@ -17,65 +45,65 @@ func New(code int, message string, httpStatus int) *AppError {
 }
 
 func ErrUnauthorized() *AppError {
-	return New(40100, "Please log in first", fiber.StatusUnauthorized)
+	return New(40100, "Please log in first", http.StatusUnauthorized)
 }
 
 func ErrAuthExpired() *AppError {
-	return New(40101, "Session expired, please log in again", fiber.StatusUnauthorized)
+	return New(40101, "Session expired, please log in again", http.StatusUnauthorized)
 }
 
 func ErrForbidden() *AppError {
-	return New(40300, "Insufficient permissions", fiber.StatusForbidden)
+	return New(40300, "Insufficient permissions", http.StatusForbidden)
 }
 
 func ErrBadRequest(msg string) *AppError {
 	if msg == "" {
 		msg = "Invalid request parameters"
 	}
-	return New(40000, msg, fiber.StatusBadRequest)
+	return New(40000, msg, http.StatusBadRequest)
 }
 
 func ErrNotFound(msg string) *AppError {
 	if msg == "" {
 		msg = "Resource not found"
 	}
-	return New(40400, msg, fiber.StatusNotFound)
+	return New(40400, msg, http.StatusNotFound)
 }
 
 func ErrValidation(msg string) *AppError {
-	return New(42200, msg, fiber.StatusUnprocessableEntity)
+	return New(42200, msg, http.StatusUnprocessableEntity)
 }
 
 func ErrInternal(msg string) *AppError {
 	if msg == "" {
 		msg = "Internal server error"
 	}
-	return New(50000, msg, fiber.StatusInternalServerError)
+	return New(50000, msg, http.StatusInternalServerError)
 }
 
 func ErrGalgameNotFound(msg string) *AppError {
 	if msg == "" {
 		msg = "鲲 Galgame 论坛数据中没有这个游戏，请先提交新作"
 	}
-	return New(44001, msg, fiber.StatusBadRequest)
+	return New(44001, msg, http.StatusBadRequest)
 }
 
 func ErrWorkDeleted() *AppError {
-	return New(41001, "这部作品已被删除", fiber.StatusGone)
+	return New(41001, "这部作品已被删除", http.StatusGone)
 }
 
 func ErrAccountBanned(msg string) *AppError {
 	if msg == "" {
 		msg = "账号已被封禁，无法登录"
 	}
-	return New(10014, msg, fiber.StatusForbidden)
+	return New(10014, msg, http.StatusForbidden)
 }
 
 func ErrCatalogReauthRequired(msg string) *AppError {
 	if msg == "" {
 		msg = "登录凭证尚未包含鲲 Galgame 论坛数据的投稿权限，请退出登录后重新登录一次即可继续"
 	}
-	return New(40399, msg, fiber.StatusForbidden)
+	return New(40399, msg, http.StatusForbidden)
 }
 
 // Same 40399 the catalog scope gap uses, so the client's existing "log out and
@@ -84,7 +112,7 @@ func ErrPreferencesReauthRequired(msg string) *AppError {
 	if msg == "" {
 		msg = "登录凭证尚未包含内容偏好权限，请退出登录后重新登录一次即可继续"
 	}
-	return New(40399, msg, fiber.StatusForbidden)
+	return New(40399, msg, http.StatusForbidden)
 }
 
 // Deliberately NOT 40399: the cloud preference store is a convenience the site
@@ -94,44 +122,44 @@ func ErrPreferencesUnavailable(msg string) *AppError {
 	if msg == "" {
 		msg = "偏好云端同步暂不可用，当前设置仅保存在本机"
 	}
-	return New(40398, msg, fiber.StatusForbidden)
+	return New(40398, msg, http.StatusForbidden)
 }
 
 func ErrCatalogUnavailable(msg string) *AppError {
 	if msg == "" {
 		msg = "鲲 Galgame 论坛数据服务暂不可用，请稍后再试"
 	}
-	return New(50320, msg, fiber.StatusServiceUnavailable)
+	return New(50320, msg, http.StatusServiceUnavailable)
 }
 
 func ErrCommunityUnavailable(msg string) *AppError {
 	if msg == "" {
 		msg = "评论服务暂不可用，请稍后再试"
 	}
-	return New(50321, msg, fiber.StatusServiceUnavailable)
+	return New(50321, msg, http.StatusServiceUnavailable)
 }
 
 // Not 40399: the chat client starts on every page, and 40399's long toast would
 // greet a pre-scope session on each one. The 私信 page asks for the re-login.
 func ErrChatScopeMissing() *AppError {
-	return New(40313, "本次登录未授予私信权限，请重新登录后再试", fiber.StatusForbidden)
+	return New(40313, "本次登录未授予私信权限，请重新登录后再试", http.StatusForbidden)
 }
 
 func ErrChatUnavailable() *AppError {
-	return New(50322, "私信服务暂不可用，请稍后再试", fiber.StatusServiceUnavailable)
+	return New(50322, "私信服务暂不可用，请稍后再试", http.StatusServiceUnavailable)
 }
 
 func ErrPrivateChatMoved() *AppError {
-	return New(41000, "私信已迁移到新版私信，请在「私信」页面继续聊天", fiber.StatusGone)
+	return New(41000, "私信已迁移到新版私信，请在「私信」页面继续聊天", http.StatusGone)
 }
 
 func ErrConflict(msg string) *AppError {
-	return New(40900, msg, fiber.StatusConflict)
+	return New(40900, msg, http.StatusConflict)
 }
 
 func ErrTooManyRequests(msg string) *AppError {
 	if msg == "" {
 		msg = "Too many requests, please try again later"
 	}
-	return New(42900, msg, fiber.StatusTooManyRequests)
+	return New(42900, msg, http.StatusTooManyRequests)
 }

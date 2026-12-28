@@ -177,7 +177,7 @@ export default defineNuxtConfig({
     // never reaches across to the sticker site.
     stickerBaseUrl: 'https://sticker.kungal.com',
     public: {
-      // 本项目 Go Fiber API（不是 NextMoe·未萌 账号）。
+      // 本项目 Go API（不是 NextMoe·未萌 账号）。
       apiBase: 'http://127.0.0.1:5214/api/v1',
       // NextMoe·未萌 账号（OP，account.nextmoe.com）— 拆成两个 URL：
       // - oauthServerUrl：API base，给 fetch / 拿 token / 调 /users/batch 用（dev :9277）

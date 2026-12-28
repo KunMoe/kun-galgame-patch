@@ -8,13 +8,13 @@ import (
 // The profile tabs page at 24, the same as every other galgame card grid; a 20
 // ceiling answered "Limit length must not be greater than 20" instead.
 type GetUserProfileRequest struct {
-	Page  int `query:"page" validate:"min=1"`
-	Limit int `query:"limit" validate:"min=1,max=24"`
+	Page  int `query:"page" default:"1" minimum:"1"`
+	Limit int `query:"limit" minimum:"1" maximum:"24"`
 }
 
 type GetFollowListRequest struct {
 	Cursor string `query:"cursor"`
-	Limit  int    `query:"limit" validate:"omitempty,min=1,max=24"`
+	Limit  int    `query:"limit" default:"20" minimum:"1" maximum:"24"`
 }
 
 type FollowListResponse struct {
@@ -24,7 +24,7 @@ type FollowListResponse struct {
 }
 
 type SearchUserRequest struct {
-	Query string `query:"query" validate:"required,min=1,max=20"`
+	Query string `query:"query" required:"true" minLength:"1" maxLength:"20"`
 }
 
 type UserInfoResponse struct {
@@ -52,7 +52,7 @@ type UserInfoResponse struct {
 }
 
 type FollowNotifyRequest struct {
-	Notify string `json:"notify" validate:"required,oneof=all feed"`
+	Notify string `json:"notify" enum:"all,feed"`
 }
 
 type FollowNotifyResponse struct {

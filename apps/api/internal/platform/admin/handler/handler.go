@@ -3,9 +3,9 @@ package handler
 import (
 	"context"
 	stderrors "errors"
-	"strconv"
 	"strings"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/admin/dto"
 	adminModel "kun-galgame-patch-api/internal/platform/admin/model"
@@ -13,14 +13,12 @@ import (
 	"kun-galgame-patch-api/internal/platform/admin/service"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/galgame/enricher"
+	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	settingService "kun-galgame-patch-api/internal/platform/setting/service"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/userclient"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type AdminHandler struct {
@@ -80,271 +78,228 @@ func (h *AdminHandler) attachLogUsers(ctx context.Context, ls []adminModel.Admin
 	}
 }
 
-func getIDParam(c fiber.Ctx, name string) (int, error) {
-	id, err := strconv.Atoi(c.Params(name))
-	if err != nil || id < 1 {
-		return 0, errors.ErrBadRequest("invalid ID")
+func (h *AdminHandler) GetResources(ctx context.Context, in *dto.AdminPaginationRequest) (response.Page[patchModel.PatchResource], error) {
+	resources, total, err := h.service.GetResources(ctx, in.Search, in.Page, in.Limit)
+	if err != nil {
+		return response.Page[patchModel.PatchResource]{}, errors.ErrInternal("")
 	}
-	return id, nil
+	h.attachResourceUsers(ctx, resources)
+	h.attachPatchSummaries(ctx, resources)
+	return response.PageOf(resources, total), nil
 }
 
-func (h *AdminHandler) GetResources(c fiber.Ctx) error {
-	var req dto.AdminPaginationRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	resources, total, err := h.service.GetResources(c.Context(), req.Search, req.Page, req.Limit)
-	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-	h.attachResourceUsers(c.Context(), resources)
-	h.attachPatchSummaries(c.Context(), resources)
-	return response.Paginated(c, resources, total)
+type updateResourceInput struct {
+	httpapi.PathID
+	Body dto.AdminUpdateResourceRequest
 }
 
-func (h *AdminHandler) UpdateResource(c fiber.Ctx) error {
-	id, err := getIDParam(c, "id")
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+func (h *AdminHandler) UpdateResource(ctx context.Context, in *updateResourceInput) (httpapi.Message, error) {
+	admin := middleware.MustGetUser(ctx)
+	if err := h.service.UpdateResource(ctx, in.ID, in.Body.Note, admin.ID); err != nil {
+		return "", errors.ErrBadRequest(err.Error())
 	}
-
-	var req dto.AdminUpdateResourceRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	admin := middleware.MustGetUser(c)
-	if err := h.service.UpdateResource(c.Context(), id, req.Note, admin.ID); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	return response.OKMessage(c, "Resource updated")
+	return "Resource updated", nil
 }
 
-func (h *AdminHandler) DeleteResource(c fiber.Ctx) error {
-	id, err := getIDParam(c, "id")
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
-	}
-
-	var body struct {
-		Reason string `json:"reason"`
-	}
-	_ = c.Bind().JSON(&body)
-	reason := strings.TrimSpace(body.Reason)
-	if rs := []rune(reason); len(rs) > 500 {
-		reason = string(rs[:500])
-	}
-
-	admin := middleware.MustGetUser(c)
-	if err := h.service.DeleteResource(c.Context(), id, admin.ID, reason); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	return response.OKMessage(c, "Resource deleted")
+type deleteResourceInput struct {
+	httpapi.PathID
+	Body *httpapi.Reason
 }
 
-func (h *AdminHandler) GetUserPurgePreview(c fiber.Ctx) error {
-	id, err := getIDParam(c, "id")
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+func (h *AdminHandler) DeleteResource(ctx context.Context, in *deleteResourceInput) (httpapi.Message, error) {
+	admin := middleware.MustGetUser(ctx)
+	if err := h.service.DeleteResource(ctx, in.ID, admin.ID, in.Body.Text()); err != nil {
+		return "", errors.ErrBadRequest(err.Error())
 	}
-	preview, perr := h.service.PurgeUserPreview(c.Context(), id,
-		fiber.Query(c, "purge_owned_patches", false), middleware.GetAccessToken(c))
+	return "Resource deleted", nil
+}
+
+type getUserPurgePreviewInput struct {
+	httpapi.PathID
+	PurgeOwnedPatches bool `query:"purge_owned_patches"`
+}
+
+func (h *AdminHandler) GetUserPurgePreview(ctx context.Context, in *getUserPurgePreviewInput) (*dto.UserPurgePreview, error) {
+	preview, perr := h.service.PurgeUserPreview(ctx, in.ID,
+		in.PurgeOwnedPatches, middleware.GetAccessToken(ctx))
 	if perr != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
-	return response.OK(c, preview)
+	return preview, nil
 }
 
-func (h *AdminHandler) PurgeUser(c fiber.Ctx) error {
-	id, err := getIDParam(c, "id")
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
-	}
-	var req dto.PurgeUserRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
+type purgeUserInput struct {
+	httpapi.PathID
+	Body dto.PurgeUserRequest
+}
 
-	admin := middleware.MustGetUser(c)
-	res, perr := h.service.PurgeUser(c.Context(), id, req.PurgeOwnedPatches, admin.ID)
+func (h *AdminHandler) PurgeUser(ctx context.Context, in *purgeUserInput) (*dto.UserPurgeResult, error) {
+	admin := middleware.MustGetUser(ctx)
+	res, perr := h.service.PurgeUser(ctx, in.ID, in.Body.PurgeOwnedPatches, admin.ID)
 	if perr != nil {
 		if appErr, ok := perr.(*errors.AppError); ok {
-			return response.Error(c, appErr)
+			return nil, appErr
 		}
-		return response.Upstream(c, perr, "")
+		return nil, response.Upstream(ctx, perr, "")
 	}
-	return response.OK(c, res)
+	return res, nil
 }
 
-func (h *AdminHandler) GetGalgame(c fiber.Ctx) error {
-	var req dto.AdminPaginationRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	patches, total, err := h.service.GetAllPatches(c.Context(), req.Search, req.Page, req.Limit)
+func (h *AdminHandler) GetGalgame(ctx context.Context, in *dto.AdminPaginationRequest) (response.Page[enricher.GalgameCard], error) {
+	patches, total, err := h.service.GetAllPatches(ctx, in.Search, in.Page, in.Limit)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return response.Page[enricher.GalgameCard]{}, errors.ErrInternal("")
 	}
-	cards := enricher.EnrichPatches(c.Context(), h.galgame, h.users, patches, "all")
-	return response.Paginated(c, cards, total)
+	cards := enricher.EnrichPatches(ctx, h.galgame, h.users, patches, "all")
+	return response.PageOf(cards, total), nil
 }
 
-func (h *AdminHandler) GetCreatorOnly(c fiber.Ctx) error {
-	return response.OK(c, map[string]bool{"enabled": h.service.GetSetting(c.Context(), settingService.KeyCreatorOnly)})
+type switched struct {
+	Enabled bool `json:"enabled"`
 }
 
-func (h *AdminHandler) SetCreatorOnly(c fiber.Ctx) error {
-	var req dto.AdminSettingBoolRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	if err := h.service.SetSetting(c.Context(), settingService.KeyCreatorOnly, req.Enabled, middleware.MustGetUser(c).ID); err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-	return response.OKMessage(c, "Setting updated")
+func (h *AdminHandler) GetCreatorOnly(ctx context.Context, _ *struct{}) (*switched, error) {
+	return &switched{Enabled: h.service.GetSetting(ctx, settingService.KeyCreatorOnly)}, nil
 }
 
-func (h *AdminHandler) GetDlsiteSetting(c fiber.Ctx) error {
-	return response.OK(c, h.service.GetDlsiteSetting(c.Context()))
+type setCreatorOnlyInput struct {
+	Body dto.AdminSettingBoolRequest
 }
 
-func (h *AdminHandler) SetDlsiteSetting(c fiber.Ctx) error {
-	var req dto.AdminDlsiteSetting
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+func (h *AdminHandler) SetCreatorOnly(ctx context.Context, in *setCreatorOnlyInput) (httpapi.Message, error) {
+	if err := h.service.SetSetting(ctx, settingService.KeyCreatorOnly, in.Body.Enabled, middleware.MustGetUser(ctx).ID); err != nil {
+		return "", errors.ErrInternal("")
 	}
-	req.LinkTemplate, req.CouponURL = strings.TrimSpace(req.LinkTemplate), strings.TrimSpace(req.CouponURL)
-	if req.LinkTemplate != "" && (!isHTTPSLink(req.LinkTemplate) || !strings.Contains(req.LinkTemplate, "{workno}")) {
-		return response.Error(c, errors.ErrBadRequest("联盟链接模板必须是 https 链接, 且包含 {workno}"))
+	return "Setting updated", nil
+}
+
+func (h *AdminHandler) GetDlsiteSetting(ctx context.Context, _ *struct{}) (*dto.AdminDlsiteSetting, error) {
+	setting := h.service.GetDlsiteSetting(ctx)
+	return &setting, nil
+}
+
+type setDlsiteSettingInput struct {
+	Body dto.AdminDlsiteSetting
+}
+
+func (h *AdminHandler) SetDlsiteSetting(ctx context.Context, in *setDlsiteSettingInput) (*dto.AdminDlsiteSetting, error) {
+	in.Body.LinkTemplate, in.Body.CouponURL = strings.TrimSpace(in.Body.LinkTemplate), strings.TrimSpace(in.Body.CouponURL)
+	if in.Body.LinkTemplate != "" && (!isHTTPSLink(in.Body.LinkTemplate) || !strings.Contains(in.Body.LinkTemplate, "{workno}")) {
+		return nil, errors.ErrBadRequest("联盟链接模板必须是 https 链接, 且包含 {workno}")
 	}
-	if req.CouponURL != "" && !isHTTPSLink(req.CouponURL) {
-		return response.Error(c, errors.ErrBadRequest("优惠券页必须是 https 链接"))
+	if in.Body.CouponURL != "" && !isHTTPSLink(in.Body.CouponURL) {
+		return nil, errors.ErrBadRequest("优惠券页必须是 https 链接")
 	}
-	if err := h.service.SetDlsiteSetting(c.Context(), req, middleware.MustGetUser(c).ID); err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+	if err := h.service.SetDlsiteSetting(ctx, in.Body, middleware.MustGetUser(ctx).ID); err != nil {
+		return nil, errors.ErrInternal("")
 	}
-	return response.OK(c, h.service.GetDlsiteSetting(c.Context()))
+	setting := h.service.GetDlsiteSetting(ctx)
+	return &setting, nil
 }
 
 func isHTTPSLink(s string) bool {
 	return strings.HasPrefix(s, "https://") && len(s) > len("https://") && !strings.ContainsAny(s, " \t\r\n")
 }
 
-func (h *AdminHandler) GetStats(c fiber.Ctx) error {
-	var req dto.AdminStatsRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	stats, err := h.service.GetStats(c.Context(), req.Days)
+func (h *AdminHandler) GetStats(ctx context.Context, in *dto.AdminStatsRequest) (*dto.AdminStatsResponse, error) {
+	stats, err := h.service.GetStats(ctx, in.Days)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
-	return response.OK(c, stats)
+	return stats, nil
 }
 
-func (h *AdminHandler) GetStatsSum(c fiber.Ctx) error {
-	stats, err := h.service.GetStatsSum(c.Context())
+func (h *AdminHandler) GetStatsSum(ctx context.Context, _ *struct{}) (*dto.AdminStatsSumResponse, error) {
+	stats, err := h.service.GetStatsSum(ctx)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
-	return response.OK(c, stats)
+	return stats, nil
 }
 
-func (h *AdminHandler) GetResourceFileHistory(c fiber.Ctx) error {
-	resourceID, perr := strconv.Atoi(c.Params("id"))
-	if perr != nil || resourceID <= 0 {
-		return response.Error(c, errors.ErrBadRequest("invalid resource id"))
-	}
-	var req dto.AdminPaginationRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	items, total, err := h.service.GetResourceFileHistory(c.Context(), resourceID, req.Page, req.Limit)
-	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
-	}
-	return response.Paginated(c, items, total)
+type getResourceFileHistoryInput struct {
+	dto.AdminPaginationRequest
+	httpapi.PathID
 }
 
-func (h *AdminHandler) GetLogs(c fiber.Ctx) error {
-	var req dto.AdminPaginationRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	logs, total, err := h.service.GetLogs(c.Context(), req.Page, req.Limit)
+func (h *AdminHandler) GetResourceFileHistory(ctx context.Context, in *getResourceFileHistoryInput) (response.Page[patchModel.PatchResourceFileHistory], error) {
+	items, total, err := h.service.GetResourceFileHistory(ctx, in.ID, in.Page, in.Limit)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return response.Page[patchModel.PatchResourceFileHistory]{}, errors.ErrInternal("")
 	}
-	h.attachLogUsers(c.Context(), logs)
-	return response.Paginated(c, logs, total)
+	return response.PageOf(items, total), nil
+}
+
+func (h *AdminHandler) GetLogs(ctx context.Context, in *dto.AdminPaginationRequest) (response.Page[adminModel.AdminLog], error) {
+	logs, total, err := h.service.GetLogs(ctx, in.Page, in.Limit)
+	if err != nil {
+		return response.Page[adminModel.AdminLog]{}, errors.ErrInternal("")
+	}
+	h.attachLogUsers(ctx, logs)
+	return response.PageOf(logs, total), nil
+}
+
+type getMergeRecordsInput struct {
+	dto.AdminPaginationRequest
+	Issues bool `query:"issues" doc:"Only what an undo could not put back"`
 }
 
 // GetMergeRecords lists what the catalog merge cron did and what each undo
 // could not put back (?issues=true).
-func (h *AdminHandler) GetMergeRecords(c fiber.Ctx) error {
-	var req dto.AdminPaginationRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	items, total, err := h.service.ListMergeRecords(c.Context(), req.Page, req.Limit, c.Query("issues") == "true")
+func (h *AdminHandler) GetMergeRecords(ctx context.Context, in *getMergeRecordsInput) (response.Page[adminRepo.MergeRecord], error) {
+	items, total, err := h.service.ListMergeRecords(ctx, in.Page, in.Limit, in.Issues)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return response.Page[adminRepo.MergeRecord]{}, errors.ErrInternal("")
 	}
-	return response.Paginated(c, items, total)
+	return response.PageOf(items, total), nil
 }
 
-func (h *AdminHandler) RetryMergeUndo(c fiber.Ctx) error {
-	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
-	if err != nil || id <= 0 {
-		return response.Error(c, errors.ErrBadRequest("invalid id"))
-	}
-	report, err := h.service.RetryMergeUndo(c.Context(), id)
+type retryMergeUndoInput struct {
+	httpapi.PathID64
+}
+
+func (h *AdminHandler) RetryMergeUndo(ctx context.Context, in *retryMergeUndoInput) (*patchMerge.UndoReport, error) {
+	report, err := h.service.RetryMergeUndo(ctx, in.ID)
 	switch {
 	case stderrors.Is(err, adminRepo.ErrNoFailedUndo):
-		return response.Error(c, errors.ErrConflict("这条合并没有失败的撤销可以重试"))
+		return nil, errors.ErrConflict("这条合并没有失败的撤销可以重试")
 	case err != nil:
-		return response.Error(c, errors.ErrInternal("撤销仍然失败："+err.Error()))
+		return nil, errors.ErrInternal("撤销仍然失败：" + err.Error())
 	}
-	return response.OK(c, report)
+	return report, nil
 }
 
-func (h *AdminHandler) GetOrphanPatches(c fiber.Ctx) error {
-	var req dto.AdminPaginationRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
+type orphanPage struct {
+	Items        []patchModel.Patch `json:"items"`
+	Total        int64              `json:"total"`
+	PendingCount int64              `json:"pending_count"`
+	BadVndbCount int64              `json:"bad_vndb_count"`
+}
 
-	candidateIDs, err := h.service.GetOrphanCandidateIDs(c.Context())
+func (h *AdminHandler) GetOrphanPatches(ctx context.Context, in *dto.AdminPaginationRequest) (*orphanPage, error) {
+	candidateIDs, err := h.service.GetOrphanCandidateIDs(ctx)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
 	existing := make([]int, 0, len(candidateIDs))
 	for start := 0; start < len(candidateIDs); start += galgameClient.BatchMaxIDs {
 		end := min(start+galgameClient.BatchMaxIDs, len(candidateIDs))
-		briefs, bErr := h.galgame.GalgameBatch(c.Context(), candidateIDs[start:end], "")
+		briefs, bErr := h.galgame.GalgameBatch(ctx, candidateIDs[start:end], "")
 		if bErr != nil {
-			return response.Error(c, errors.ErrInternal("鲲 Galgame 论坛数据校验失败"))
+			return nil, errors.ErrInternal("鲲 Galgame 论坛数据校验失败")
 		}
 		for _, b := range briefs {
 			existing = append(existing, b.ID)
 		}
 	}
 
-	items, total, err := h.service.GetOrphanPatches(c.Context(), req.Page, req.Limit, existing)
+	items, total, err := h.service.GetOrphanPatches(ctx, in.Page, in.Limit, existing)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
-	pending, badVndb, cErr := h.service.CountOrphanPatches(c.Context(), existing)
+	pending, badVndb, cErr := h.service.CountOrphanPatches(ctx, existing)
 	if cErr != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
-	return response.OK(c, map[string]any{
-		"items":          items,
-		"total":          total,
-		"pending_count":  pending,
-		"bad_vndb_count": badVndb,
-	})
+	return &orphanPage{Items: items, Total: total, PendingCount: pending, BadVndbCount: badVndb}, nil
 }

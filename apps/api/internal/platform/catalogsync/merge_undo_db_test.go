@@ -3,9 +3,10 @@ package catalogsync
 import (
 	"encoding/json"
 	"fmt"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"slices"
 	"testing"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 
 	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
 	"kun-galgame-patch-api/pkg/catalogv2"

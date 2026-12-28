@@ -1,34 +1,34 @@
 package dto
 
 type AdminPaginationRequest struct {
-	Page   int    `query:"page" validate:"required,min=1"`
-	Limit  int    `query:"limit" validate:"required,min=1,max=100"`
-	Search string `query:"search" validate:"max=300"`
-	Status string `query:"status" validate:"omitempty,oneof=all pending approved"`
+	Page   int    `query:"page" required:"true" minimum:"1"`
+	Limit  int    `query:"limit" required:"true" minimum:"1" maximum:"100"`
+	Search string `query:"search" maxLength:"300"`
+	Status string `query:"status" enum:"all,pending,approved"`
 }
 
 type AdminUpdateCommentRequest struct {
-	Content string `json:"content" validate:"required,min=1,max=10007"`
+	Content string `json:"content" minLength:"1" maxLength:"10007"`
 }
 
 type AdminUpdateResourceRequest struct {
-	Note string `json:"note" validate:"max=10007"`
+	Note string `json:"note" required:"false" maxLength:"10007"`
 }
 
 type AdminSettingBoolRequest struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool `json:"enabled" required:"false"`
 }
 
 // AdminDlsiteSetting is the DLsite purchase entry: LinkTemplate carries
 // {workno} and is used until infra mints the work's short link; CouponURL is
 // the standing coupon page shown while no campaign runs. Empty turns either off.
 type AdminDlsiteSetting struct {
-	LinkTemplate string `json:"link_template" validate:"max=512"`
-	CouponURL    string `json:"coupon_url" validate:"max=512"`
+	LinkTemplate string `json:"link_template" required:"false" maxLength:"512"`
+	CouponURL    string `json:"coupon_url" required:"false" maxLength:"512"`
 }
 
 type AdminStatsRequest struct {
-	Days int `query:"days" validate:"required,min=1"`
+	Days int `query:"days" required:"true" minimum:"1"`
 }
 
 type AdminStatsResponse struct {
@@ -45,7 +45,7 @@ type AdminStatsSumResponse struct {
 }
 
 type PurgeUserRequest struct {
-	PurgeOwnedPatches bool `json:"purge_owned_patches"`
+	PurgeOwnedPatches bool `json:"purge_owned_patches" required:"false"`
 }
 
 type UserPurgePreview struct {

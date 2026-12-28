@@ -1,75 +1,69 @@
 package handler
 
 import (
-	"kun-galgame-patch-api/internal/middleware"
-	"kun-galgame-patch-api/pkg/errors"
-	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
+	"context"
 
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
+	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/platform/comment/service"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
+	"kun-galgame-patch-api/pkg/errors"
 )
 
-func (h *Handler) GetComment(c fiber.Ctx) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	item, surface, err := h.service.Post(c.Context(), postID, middleware.GetUserID(c))
-	if err != nil {
-		return fail(c, err, onPost)
-	}
-	if !h.gate(c, surface.PatchID) {
-		return response.Error(c, errors.ErrNotFound("comment not found"))
-	}
-	return response.OK(c, item)
+type getCommentInput struct {
+	httpapi.PathID64
+	filter.Audience
 }
 
-func (h *Handler) GetCommentReplies(c fiber.Ctx) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	var req struct {
-		After string `query:"after" validate:"omitempty,numeric,max=10"`
-		Limit int    `query:"limit" validate:"omitempty,min=1,max=50"`
-	}
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	page, surface, err := h.service.Replies(c.Context(), postID, middleware.GetUserID(c), req.After, req.Limit)
+func (h *Handler) GetComment(ctx context.Context, in *getCommentInput) (*service.Item, error) {
+	item, surface, err := h.service.Post(ctx, in.ID, middleware.GetUserID(ctx))
 	if err != nil {
-		return fail(c, err, onPost)
+		return nil, fail(ctx, err, onPost)
 	}
-	if !h.gate(c, surface.PatchID) {
-		return response.Error(c, errors.ErrNotFound("comment not found"))
+	if !h.gate(ctx, surface.PatchID, in.Limited()) {
+		return nil, errors.ErrNotFound("comment not found")
 	}
-	return response.OK(c, page)
+	return item, nil
 }
 
-func (h *Handler) PinComment(c fiber.Ctx) error { return h.setPinned(c, true) }
-
-func (h *Handler) UnpinComment(c fiber.Ctx) error { return h.setPinned(c, false) }
-
-func (h *Handler) setPinned(c fiber.Ctx, pinned bool) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	item, err := h.service.SetPinned(c.Context(), postID, middleware.MustGetUser(c).ID, pinned)
-	if err != nil {
-		return fail(c, err, onPin)
-	}
-	return response.OK(c, item)
+type getCommentRepliesInput struct {
+	httpapi.PathID64
+	filter.Audience
+	After string `query:"after" maxLength:"10" pattern:"^[0-9]*$"`
+	Limit int    `query:"limit" minimum:"1" maximum:"50"`
 }
 
-func (h *Handler) RestoreComment(c fiber.Ctx) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	item, err := h.service.Restore(c.Context(), postID, middleware.MustGetUser(c).ID)
+func (h *Handler) GetCommentReplies(ctx context.Context, in *getCommentRepliesInput) (*service.RepliesPage, error) {
+	page, surface, err := h.service.Replies(ctx, in.ID, middleware.GetUserID(ctx), in.After, in.Limit)
 	if err != nil {
-		return fail(c, err, onRestore)
+		return nil, fail(ctx, err, onPost)
 	}
-	return response.OK(c, item)
+	if !h.gate(ctx, surface.PatchID, in.Limited()) {
+		return nil, errors.ErrNotFound("comment not found")
+	}
+	return page, nil
+}
+
+func (h *Handler) PinComment(ctx context.Context, in *httpapi.PathID64) (*service.Item, error) {
+	return h.setPinned(ctx, in.ID, true)
+}
+
+func (h *Handler) UnpinComment(ctx context.Context, in *httpapi.PathID64) (*service.Item, error) {
+	return h.setPinned(ctx, in.ID, false)
+}
+
+func (h *Handler) setPinned(ctx context.Context, postID int64, pinned bool) (*service.Item, error) {
+	item, err := h.service.SetPinned(ctx, postID, middleware.MustGetUser(ctx).ID, pinned)
+	if err != nil {
+		return nil, fail(ctx, err, onPin)
+	}
+	return item, nil
+}
+
+func (h *Handler) RestoreComment(ctx context.Context, in *httpapi.PathID64) (*service.Item, error) {
+	item, err := h.service.Restore(ctx, in.ID, middleware.MustGetUser(ctx).ID)
+	if err != nil {
+		return nil, fail(ctx, err, onRestore)
+	}
+	return item, nil
 }

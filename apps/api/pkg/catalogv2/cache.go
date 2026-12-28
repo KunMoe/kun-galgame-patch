@@ -88,7 +88,7 @@ func isNumericSegment(s string) bool {
 // A nil receiver is a supported state, not a bug: Configured() is written
 // `c != nil && ...` precisely so an unconfigured deployment can carry a nil
 // client and have every read come back ErrNotConfigured. Dereferencing c here
-// turned that into a panic inside the fiber handler.
+// turned that into a panic inside the handler.
 func (c *Client) cacheGet(ctx context.Context, path string) ([]byte, bool) {
 	if c == nil || c.rdb == nil || !readCacheable(path) {
 		return nil, false

@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"kun-galgame-patch-api/internal/platform/face/dto"
 	"kun-galgame-patch-api/pkg/problem"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 // ChangeCursor is a position in the feed: the last (txid, seq) read.
@@ -24,8 +23,8 @@ func (p ChangeCursor) Encode() *string {
 	return &out
 }
 
-func ParseChangeCursor(c fiber.Ctx) (ChangeCursor, *problem.Problem) {
-	raw := c.Query("cursor")
+func ParseChangeCursor(q url.Values) (ChangeCursor, *problem.Problem) {
+	raw := q.Get("cursor")
 	if raw == "" {
 		return ChangeCursor{}, nil
 	}

@@ -5,9 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/testutil"
-	"kun-galgame-patch-api/pkg/config"
 )
 
 func ratingApp(t *testing.T, cat *fakeCatalog) *testutil.TestApp {
@@ -15,9 +13,7 @@ func ratingApp(t *testing.T, cat *fakeCatalog) *testutil.TestApp {
 	ta := testutil.NewTestApp(t)
 	store := &fakeStore{rows: map[int64]Row{501: {ID: 501, WorkID: 58, UserID: 2, Overall: 7, Recommend: "yes"}}}
 	h := NewHandler(NewService(store, cat, nil, nil), nil)
-	oauth := config.OAuthConfig{}
-	ta.App.Get("/patch/:id/rating", middleware.OptionalAuth(ta.RDB, oauth), h.List)
-	ta.App.Delete("/patch/rating/:ratingId", middleware.Auth(ta.RDB, oauth), h.Delete)
+	h.Register(ta.Router)
 	return ta
 }
 

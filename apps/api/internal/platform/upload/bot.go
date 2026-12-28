@@ -1,52 +1,49 @@
 package upload
 
 import (
-	"kun-galgame-patch-api/internal/constants"
-	"kun-galgame-patch-api/pkg/errors"
-	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
+	"context"
 
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 )
 
-// A bot key cannot open /api/v1/upload (that group is session-gated), so
-// without these the submit lane asks for an artifact_uuid the caller has no way
-// to mint -- the only alternative being to hand moyu's artifact client secret
-// to the forge, which would let it write under this site's key unsupervised.
-var botUploadTier = constants.BotUploadTier
-
-func (h *Handler) BotInit(c fiber.Ctx, userID int) error {
-	var req InitRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	resp, err := h.svc.Init(c.Context(), userID, botUploadTier, req)
-	if err != nil {
-		return uploadError(c, err)
-	}
-	return response.OK(c, resp)
+// Bot is the upload lane the submission key opens. A bot key cannot open
+// /api/v1/upload, which is session-gated, so without this the submit lane asks
+// for an artifact_uuid the caller has no way to mint -- the only alternative
+// being to hand moyu's artifact client secret to the forge, which would let it
+// write under this site's key unsupervised.
+type Bot struct {
+	svc    *Service
+	userID int
 }
 
-func (h *Handler) BotComplete(c fiber.Ctx, userID int) error {
-	var req CompleteRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	resp, err := h.svc.Complete(c.Context(), userID, botUploadTier, req)
-	if err != nil {
-		return uploadError(c, err)
-	}
-	return response.OK(c, resp)
+func NewBot(svc *Service, userID int) *Bot { return &Bot{svc: svc, userID: userID} }
+
+func (b *Bot) Register(r httpapi.Router) {
+	httpapi.Post(r, "/bot/upload/init", "Start an upload as the bot", b.Init)
+	httpapi.Post(r, "/bot/upload/complete", "Finish an upload as the bot", b.Complete)
+	httpapi.Post(r, "/bot/upload/resume", "Resume an upload as the bot", b.Resume)
 }
 
-func (h *Handler) BotResume(c fiber.Ctx, userID int) error {
-	var req ResumeRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	resp, err := h.svc.Resume(c.Context(), userID, req)
+func (b *Bot) Init(ctx context.Context, in *initInput) (*InitResponse, error) {
+	resp, err := b.svc.Init(ctx, b.userID, botUploadTier, in.Body)
 	if err != nil {
-		return uploadError(c, err)
+		return nil, uploadError(ctx, err)
 	}
-	return response.OK(c, resp)
+	return resp, nil
+}
+
+func (b *Bot) Complete(ctx context.Context, in *completeInput) (*CompleteResponse, error) {
+	resp, err := b.svc.Complete(ctx, b.userID, botUploadTier, in.Body)
+	if err != nil {
+		return nil, uploadError(ctx, err)
+	}
+	return resp, nil
+}
+
+func (b *Bot) Resume(ctx context.Context, in *resumeInput) (*ResumeResponse, error) {
+	resp, err := b.svc.Resume(ctx, b.userID, in.Body)
+	if err != nil {
+		return nil, uploadError(ctx, err)
+	}
+	return resp, nil
 }

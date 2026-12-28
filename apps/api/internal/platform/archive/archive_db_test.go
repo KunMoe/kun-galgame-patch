@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
-	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,9 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"kun-galgame-patch-api/pkg/artifactclient"
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
+	"kun-galgame-patch-api/internal/testutil"
 
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-patch-api/pkg/artifactclient"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -108,12 +108,9 @@ func archiveDB(t *testing.T) *pgxpool.Pool {
 	return db
 }
 
-func get(t *testing.T, app *fiber.App, path string) (int, http.Header, []byte) {
+func get(t *testing.T, app *testutil.TestApp, path string) (int, http.Header, []byte) {
 	t.Helper()
-	res, err := app.Test(httptest.NewRequest(http.MethodGet, path, nil), fiber.TestConfig{Timeout: 10 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := app.Test(httptest.NewRequest(http.MethodGet, path, nil))
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
 	return res.StatusCode, res.Header, body
@@ -135,9 +132,8 @@ func TestSweptListingServesTreeAndPreviews(t *testing.T) {
 	}
 
 	h := NewHandler(db, patchRepo.New(db), art)
-	app := fiber.New()
-	app.Get("/resource/:id/files", h.Files)
-	app.Get("/resource/:id/files/content", h.FileContent)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 
 	status, _, body := get(t, app, "/resource/1499999961/files")
 	var out struct {

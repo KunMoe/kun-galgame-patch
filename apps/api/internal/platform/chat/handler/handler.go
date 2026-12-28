@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/infrastructure/markdown"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/chat/dto"
@@ -15,11 +16,7 @@ import (
 	patchModel "kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/perm"
-	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/userclient"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type ChatHandler struct {
@@ -150,19 +147,11 @@ func (h *ChatHandler) enrichMessages(ctx context.Context, msgs []chatModel.ChatM
 	}
 }
 
-func getMessageIDParam(c fiber.Ctx) (int, error) {
-	id, err := strconv.Atoi(c.Params("id"))
-	if err != nil || id < 1 {
-		return 0, errors.ErrBadRequest("invalid message id")
-	}
-	return id, nil
-}
-
-func (h *ChatHandler) ListRooms(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	rooms, err := h.svc.ListRooms(c.Context(), user.ID)
+func (h *ChatHandler) ListRooms(ctx context.Context, _ *struct{}) ([]chatModel.RoomSummaryView, error) {
+	user := middleware.MustGetUser(ctx)
+	rooms, err := h.svc.ListRooms(ctx, user.ID)
 	if err != nil {
-		return response.Error(c, errors.ErrInternal(""))
+		return nil, errors.ErrInternal("")
 	}
 
 	roomIDs := make([]int, 0, len(rooms))
@@ -182,11 +171,11 @@ func (h *ChatHandler) ListRooms(c fiber.Ctx) error {
 		}
 	}
 
-	lastMsgs, lmErr := h.svc.LatestMessagePerRoom(c.Context(), roomIDs)
+	lastMsgs, lmErr := h.svc.LatestMessagePerRoom(ctx, roomIDs)
 	if lmErr != nil {
 		slog.Warn("LatestMessagePerRoom failed; room list will omit previews", "error", lmErr)
 	}
-	peerBriefs := userclient.BriefMapByInt(c.Context(), h.users, peerUIDs)
+	peerBriefs := userclient.BriefMapByInt(ctx, h.users, peerUIDs)
 
 	out := make([]chatModel.RoomSummaryView, 0, len(rooms))
 	for i := range rooms {
@@ -215,7 +204,7 @@ func (h *ChatHandler) ListRooms(c fiber.Ctx) error {
 		}
 		out = append(out, v)
 	}
-	return response.OK(c, out)
+	return out, nil
 }
 
 func parsePrivateLink(link string) (a, b int, ok bool) {
@@ -249,87 +238,86 @@ func previewMessage(m *chatModel.ChatMessage) string {
 	return s
 }
 
-func (h *ChatHandler) CreateRoom(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	if !middleware.Can(c, perm.ChatRoomCreate) {
-		return response.Error(c, errors.ErrForbidden())
-	}
-	var req dto.CreateRoomRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	room, err := h.svc.CreateGroupRoom(c.Context(), user.ID, req.Name, req.Avatar)
-	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	return response.OK(c, room)
+type createRoomInput struct {
+	Body dto.CreateRoomRequest
 }
 
-func (h *ChatHandler) GetRoomDetail(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	link := c.Params("link")
-	detail, err := h.svc.GetRoomDetail(c.Context(), user.ID, link)
+func (h *ChatHandler) CreateRoom(ctx context.Context, in *createRoomInput) (*chatModel.ChatRoom, error) {
+	user := middleware.MustGetUser(ctx)
+	room, err := h.svc.CreateGroupRoom(ctx, user.ID, in.Body.Name, in.Body.Avatar)
 	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+		return nil, errors.ErrBadRequest(err.Error())
 	}
-	h.attachMemberUsers(c.Context(), detail.Member)
-	return response.OK(c, detail)
+	return room, nil
 }
 
-func (h *ChatHandler) JoinRoom(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	var req dto.JoinRoomRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	room, err := h.svc.JoinRoomByLink(c.Context(), user.ID, req.Link)
-	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	return response.OK(c, room)
+type getRoomDetailInput struct {
+	Link string `path:"link"`
 }
 
-func (h *ChatHandler) StartPrivate(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	var req dto.StartPrivateChatRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-	if req.PeerUID == user.ID {
-		return response.Error(c, errors.ErrBadRequest("不能给自己发消息"))
-	}
-	room, err := h.svc.StartPrivateChat(c.Context(), user.ID, req.PeerUID)
+func (h *ChatHandler) GetRoomDetail(ctx context.Context, in *getRoomDetailInput) (*service.RoomDetail, error) {
+	user := middleware.MustGetUser(ctx)
+	detail, err := h.svc.GetRoomDetail(ctx, user.ID, in.Link)
 	if err != nil {
-		return response.Error(c, writeError(err))
+		return nil, errors.ErrBadRequest(err.Error())
 	}
-	return response.OK(c, room)
+	h.attachMemberUsers(ctx, detail.Member)
+	return detail, nil
 }
 
-func (h *ChatHandler) ListMessages(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	link := c.Params("link")
+type joinRoomInput struct {
+	Body dto.JoinRoomRequest
+}
 
-	var q dto.ListMessagesQuery
-	if err := utils.ParseQueryAndValidate(c, &q); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+func (h *ChatHandler) JoinRoom(ctx context.Context, in *joinRoomInput) (*chatModel.ChatRoom, error) {
+	user := middleware.MustGetUser(ctx)
+	room, err := h.svc.JoinRoomByLink(ctx, user.ID, in.Body.Link)
+	if err != nil {
+		return nil, errors.ErrBadRequest(err.Error())
 	}
-	if q.Limit == 0 {
-		q.Limit = 30
+	return room, nil
+}
+
+type startPrivateInput struct {
+	Body dto.StartPrivateChatRequest
+}
+
+func (h *ChatHandler) StartPrivate(ctx context.Context, in *startPrivateInput) (*chatModel.ChatRoom, error) {
+	user := middleware.MustGetUser(ctx)
+	if in.Body.PeerUID == user.ID {
+		return nil, errors.ErrBadRequest("不能给自己发消息")
+	}
+	room, err := h.svc.StartPrivateChat(ctx, user.ID, in.Body.PeerUID)
+	if err != nil {
+		return nil, writeError(err)
+	}
+	return room, nil
+}
+
+type listMessagesInput struct {
+	dto.ListMessagesQuery
+	Link string `path:"link"`
+}
+
+func (h *ChatHandler) ListMessages(ctx context.Context, in *listMessagesInput) ([]chatModel.ChatMessage, error) {
+	user := middleware.MustGetUser(ctx)
+	if in.Limit == 0 {
+		in.Limit = 30
 	}
 
 	var msgs []chatModel.ChatMessage
 	var err error
-	if ids := parseCSVInts(q.IDs); len(ids) > 0 {
-		msgs, err = h.svc.GetMessagesByIDsInRoom(c.Context(), user.ID, link, ids)
+	if ids := parseCSVInts(in.IDs); len(ids) > 0 {
+		msgs, err = h.svc.GetMessagesByIDsInRoom(ctx, user.ID, in.Link, ids)
 	} else {
-		msgs, err = h.svc.GetMessages(c.Context(), user.ID, link, q.After, q.Before, q.Limit)
+		msgs, err = h.svc.GetMessages(ctx, user.ID, in.Link, in.After, in.Before, in.Limit)
 	}
 	if err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+		return nil, errors.ErrBadRequest(err.Error())
 	}
-	h.attachMessageSenders(c.Context(), msgs)
-	h.enrichMessages(c.Context(), msgs)
-	return response.OK(c, msgs)
+	h.attachMessageSenders(ctx, msgs)
+	h.enrichMessages(ctx, msgs)
+	return msgs, nil
 }
 
 func parseCSVInts(s string) []int {
@@ -349,84 +337,74 @@ func parseCSVInts(s string) []int {
 	return out
 }
 
-func (h *ChatHandler) CreateMessage(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	link := c.Params("link")
+type createMessageInput struct {
+	Body dto.CreateMessageRequest
+	Link string `path:"link"`
+}
 
-	var req dto.CreateMessageRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
+func (h *ChatHandler) CreateMessage(ctx context.Context, in *createMessageInput) (*chatModel.ChatMessage, error) {
+	user := middleware.MustGetUser(ctx)
 
-	msg, err := h.svc.CreateMessage(c.Context(), user.ID, link, req.Content, req.FileURL, req.ReplyToID)
+	msg, err := h.svc.CreateMessage(ctx, user.ID, in.Link, in.Body.Content, in.Body.FileURL, in.Body.ReplyToID)
 	if err != nil {
-		return response.Error(c, writeError(err))
+		return nil, writeError(err)
 	}
-	h.attachOneSender(c.Context(), msg)
+	h.attachOneSender(ctx, msg)
 	one := []chatModel.ChatMessage{*msg}
-	h.enrichMessages(c.Context(), one)
-	return response.OK(c, one[0])
+	h.enrichMessages(ctx, one)
+	return &one[0], nil
 }
 
-func (h *ChatHandler) UpdateMessage(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	id, err := getMessageIDParam(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
-	}
-
-	var req dto.UpdateMessageRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	if err := h.svc.UpdateMessage(c.Context(), user.ID, id, req.Content); err != nil {
-		return response.Error(c, writeError(err))
-	}
-	return response.OKMessage(c, "消息已编辑")
+type updateMessageInput struct {
+	httpapi.PathID
+	Body dto.UpdateMessageRequest
 }
 
-func (h *ChatHandler) DeleteMessage(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	id, err := getMessageIDParam(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+func (h *ChatHandler) UpdateMessage(ctx context.Context, in *updateMessageInput) (httpapi.Message, error) {
+	user := middleware.MustGetUser(ctx)
+
+	if err := h.svc.UpdateMessage(ctx, user.ID, in.ID, in.Body.Content); err != nil {
+		return "", writeError(err)
 	}
-	if err := h.svc.DeleteMessage(c.Context(), user.ID, middleware.Can(c, perm.ChatMessageDeleteAny), id); err != nil {
-		return response.Error(c, writeError(err))
-	}
-	return response.OKMessage(c, "消息已删除")
+	return "消息已编辑", nil
 }
 
-func (h *ChatHandler) ToggleReaction(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	id, err := getMessageIDParam(c)
-	if err != nil {
-		return response.Error(c, err.(*errors.AppError))
+func (h *ChatHandler) DeleteMessage(ctx context.Context, in *httpapi.PathID) (httpapi.Message, error) {
+	user := middleware.MustGetUser(ctx)
+	if err := h.svc.DeleteMessage(ctx, user.ID, middleware.Can(ctx, perm.ChatMessageDeleteAny), in.ID); err != nil {
+		return "", writeError(err)
 	}
-
-	var req dto.ReactionRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	added, err := h.svc.ToggleReaction(c.Context(), user.ID, id, req.Emoji)
-	if err != nil {
-		return response.Error(c, writeError(err))
-	}
-	return response.OK(c, map[string]bool{"added": added})
+	return "消息已删除", nil
 }
 
-func (h *ChatHandler) MarkSeen(c fiber.Ctx) error {
-	user := middleware.MustGetUser(c)
-	link := c.Params("link")
+type reactionToggled struct {
+	Added bool `json:"added"`
+}
 
-	var req dto.SeenRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+type toggleReactionInput struct {
+	httpapi.PathID
+	Body dto.ReactionRequest
+}
+
+func (h *ChatHandler) ToggleReaction(ctx context.Context, in *toggleReactionInput) (*reactionToggled, error) {
+	user := middleware.MustGetUser(ctx)
+
+	added, err := h.svc.ToggleReaction(ctx, user.ID, in.ID, in.Body.Emoji)
+	if err != nil {
+		return nil, writeError(err)
 	}
-	if err := h.svc.MarkSeen(c.Context(), user.ID, link, req.MessageIDs); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+	return &reactionToggled{Added: added}, nil
+}
+
+type markSeenInput struct {
+	Body dto.SeenRequest
+	Link string `path:"link"`
+}
+
+func (h *ChatHandler) MarkSeen(ctx context.Context, in *markSeenInput) (httpapi.Message, error) {
+	user := middleware.MustGetUser(ctx)
+	if err := h.svc.MarkSeen(ctx, user.ID, in.Link, in.Body.MessageIDs); err != nil {
+		return "", errors.ErrBadRequest(err.Error())
 	}
-	return response.OKMessage(c, "已标记")
+	return "已标记", nil
 }
