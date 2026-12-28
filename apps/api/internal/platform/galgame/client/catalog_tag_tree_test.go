@@ -116,9 +116,9 @@ type tagTreePage struct {
 
 func tagTreeBrowse(t *testing.T, c *Client, contentLimit string) tagTreePage {
 	t.Helper()
-	raw, handled, err := c.TaxonomyBrowse(context.Background(), "/tag/_?tag_id=30&content_limit="+contentLimit, catalogv2.TagExclusion{})
-	if err != nil || !handled {
-		t.Fatalf("TaxonomyBrowse: handled=%v err=%v", handled, err)
+	raw, err := browse(t, c, "/tag/_?tag_id=30&content_limit="+contentLimit, catalogv2.TagExclusion{})
+	if err != nil {
+		t.Fatalf("browse: %v", err)
 	}
 	var page tagTreePage
 	if err := json.Unmarshal(raw, &page); err != nil {

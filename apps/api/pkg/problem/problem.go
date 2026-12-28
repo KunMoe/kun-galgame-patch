@@ -11,9 +11,9 @@ package problem
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
+	"net/http"
 	"time"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 // Codes and their titles are reused verbatim from infra's closed registry
@@ -59,18 +59,18 @@ type definition struct {
 }
 
 var registry = map[string]definition{
-	CodeInvalidParameter:   {"Invalid parameter", fiber.StatusBadRequest, "invalid-parameter"},
-	CodeUnknownEnumValue:   {"Unknown enum value", fiber.StatusBadRequest, "unknown-enum-value"},
-	CodeLimitTooLarge:      {"Limit too large", fiber.StatusBadRequest, "limit-too-large"},
-	CodeTooManyIDs:         {"Too many ids", fiber.StatusBadRequest, "too-many-ids"},
-	CodeInvalidCursor:      {"Invalid cursor", fiber.StatusBadRequest, "invalid-cursor"},
-	CodeUnknownInclude:     {"Unknown include", fiber.StatusBadRequest, "unknown-include"},
-	CodeUnknownSort:        {"Unknown sort", fiber.StatusBadRequest, "unknown-sort"},
-	CodeScopeRequired:      {"Scope required", fiber.StatusForbidden, "scope-required"},
-	CodeNotFound:           {"Not found", fiber.StatusNotFound, "not-found"},
-	CodeMethodNotAllowed:   {"Method not allowed", fiber.StatusMethodNotAllowed, "method-not-allowed"},
-	CodeInternalError:      {"Internal error", fiber.StatusInternalServerError, "internal-error"},
-	CodeServiceUnavailable: {"Service unavailable", fiber.StatusServiceUnavailable, "service-unavailable"},
+	CodeInvalidParameter:   {"Invalid parameter", http.StatusBadRequest, "invalid-parameter"},
+	CodeUnknownEnumValue:   {"Unknown enum value", http.StatusBadRequest, "unknown-enum-value"},
+	CodeLimitTooLarge:      {"Limit too large", http.StatusBadRequest, "limit-too-large"},
+	CodeTooManyIDs:         {"Too many ids", http.StatusBadRequest, "too-many-ids"},
+	CodeInvalidCursor:      {"Invalid cursor", http.StatusBadRequest, "invalid-cursor"},
+	CodeUnknownInclude:     {"Unknown include", http.StatusBadRequest, "unknown-include"},
+	CodeUnknownSort:        {"Unknown sort", http.StatusBadRequest, "unknown-sort"},
+	CodeScopeRequired:      {"Scope required", http.StatusForbidden, "scope-required"},
+	CodeNotFound:           {"Not found", http.StatusNotFound, "not-found"},
+	CodeMethodNotAllowed:   {"Method not allowed", http.StatusMethodNotAllowed, "method-not-allowed"},
+	CodeInternalError:      {"Internal error", http.StatusInternalServerError, "internal-error"},
+	CodeServiceUnavailable: {"Service unavailable", http.StatusServiceUnavailable, "service-unavailable"},
 }
 
 // FieldError names the one parameter that failed. Exactly one of Parameter or
@@ -135,37 +135,27 @@ func Param(code, name, reason, detail string) *Problem {
 
 // Write answers with a problem document, filling in the two members that are
 // only knowable at the edge.
-func Write(c fiber.Ctx, p *Problem) error {
+func Write(w http.ResponseWriter, r *http.Request, p *Problem) {
 	if p == nil {
 		p = New(CodeInternalError, "")
 	}
-	p.Instance = instance(c)
+	// For a read face, which filter combination failed is most of the
+	// diagnostic value, so the query string stays on.
+	p.Instance = r.URL.Path
+	if r.URL.RawQuery != "" {
+		p.Instance += "?" + r.URL.RawQuery
+	}
 	if p.RequestID == "" {
 		p.RequestID = NewRequestID()
 	}
 	if p.Errors == nil {
 		p.Errors = []FieldError{}
 	}
-	c.Set("X-Request-ID", p.RequestID)
-	// The content type is c.JSON's second argument, not a header set
-	// beforehand: c.JSON overwrites Content-Type, which quietly turned every
-	// problem document back into application/json.
-	return c.Status(p.Status).JSON(p, ContentType)
-}
-
-// WriteCode is Write for a failure with nothing to add beyond its code.
-func WriteCode(c fiber.Ctx, code, detail string) error {
-	return Write(c, New(code, detail))
-}
-
-func instance(c fiber.Ctx) string {
-	path := c.Path()
-	// For a read face, which filter combination failed is most of the
-	// diagnostic value, so the query string stays on.
-	if raw := string(c.Request().URI().QueryString()); raw != "" {
-		return path + "?" + raw
-	}
-	return path
+	w.Header().Set("X-Request-ID", p.RequestID)
+	w.Header().Set("Content-Type", ContentType)
+	w.WriteHeader(p.Status)
+	body, _ := json.Marshal(p)
+	_, _ = w.Write(body)
 }
 
 // crockford is the ULID alphabet: base32 without I, L, O and U.

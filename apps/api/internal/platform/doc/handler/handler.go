@@ -1,17 +1,16 @@
 package handler
 
 import (
+	"context"
 	"errors"
-	"strconv"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/doc/dto"
+	"kun-galgame-patch-api/internal/platform/doc/model"
 	"kun-galgame-patch-api/internal/platform/doc/service"
 	apperrors "kun-galgame-patch-api/pkg/errors"
-	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
 
-	"github.com/gofiber/fiber/v3"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -23,115 +22,102 @@ func New(svc *service.DocService) *DocHandler {
 	return &DocHandler{svc: svc}
 }
 
-func docID(c fiber.Ctx) (int, *apperrors.AppError) {
-	id, err := strconv.Atoi(c.Params("id"))
-	if err != nil || id < 1 {
-		return 0, apperrors.ErrBadRequest("invalid doc id")
-	}
-	return id, nil
-}
-
-func (h *DocHandler) ListPosts(c fiber.Ctx) error {
-	out, err := h.svc.List(c.Context())
+func (h *DocHandler) ListPosts(ctx context.Context, _ *struct{}) (*model.PostsResponse, error) {
+	out, err := h.svc.List(ctx)
 	if err != nil {
-		return response.Error(c, apperrors.ErrInternal(""))
+		return nil, apperrors.ErrInternal("")
 	}
-	return response.OK(c, out)
+	return out, nil
 }
 
-func (h *DocHandler) ListPinnedPosts(c fiber.Ctx) error {
-	items, err := h.svc.ListPinned(c.Context())
+func (h *DocHandler) ListPinnedPosts(ctx context.Context, _ *struct{}) ([]model.CarouselItem, error) {
+	items, err := h.svc.ListPinned(ctx)
 	if err != nil {
-		return response.Error(c, apperrors.ErrInternal(""))
+		return nil, apperrors.ErrInternal("")
 	}
-	return response.OK(c, items)
+	return items, nil
 }
 
-func (h *DocHandler) GetPost(c fiber.Ctx) error {
-	slug := c.Query("slug")
-	if slug == "" {
-		return response.Error(c, apperrors.ErrBadRequest("slug 不能为空"))
+type getPostInput struct {
+	Slug string `query:"slug"`
+}
+
+func (h *DocHandler) GetPost(ctx context.Context, in *getPostInput) (*model.PostDetail, error) {
+	if in.Slug == "" {
+		return nil, apperrors.ErrBadRequest("slug 不能为空")
 	}
-	out, err := h.svc.GetPost(c.Context(), slug)
+	out, err := h.svc.GetPost(ctx, in.Slug)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return response.Error(c, apperrors.ErrNotFound("文档不存在"))
+			return nil, apperrors.ErrNotFound("文档不存在")
 		}
-		return response.Error(c, apperrors.ErrInternal(""))
+		return nil, apperrors.ErrInternal("")
 	}
-	return response.OK(c, out)
+	return out, nil
 }
 
-func (h *DocHandler) IncrementView(c fiber.Ctx) error {
-	slug := c.Query("slug")
-	if slug != "" {
-		h.svc.IncrementViewBySlug(c.Context(), slug)
-	}
-	return response.OKMessage(c, "OK")
+type incrementViewInput struct {
+	Slug string `query:"slug"`
 }
 
-func (h *DocHandler) AdminListPosts(c fiber.Ctx) error {
-	items, err := h.svc.ListAdmin(c.Context())
+func (h *DocHandler) IncrementView(ctx context.Context, in *incrementViewInput) (httpapi.Message, error) {
+	if in.Slug != "" {
+		h.svc.IncrementViewBySlug(ctx, in.Slug)
+	}
+	return "OK", nil
+}
+
+func (h *DocHandler) AdminListPosts(ctx context.Context, _ *struct{}) ([]model.AdminItem, error) {
+	items, err := h.svc.ListAdmin(ctx)
 	if err != nil {
-		return response.Error(c, apperrors.ErrInternal(""))
+		return nil, apperrors.ErrInternal("")
 	}
-	return response.OK(c, items)
+	return items, nil
 }
 
-func (h *DocHandler) AdminGetPost(c fiber.Ctx) error {
-	id, appErr := docID(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	out, err := h.svc.GetForEdit(c.Context(), id)
+func (h *DocHandler) AdminGetPost(ctx context.Context, in *httpapi.PathID) (*model.AdminDetail, error) {
+	out, err := h.svc.GetForEdit(ctx, in.ID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return response.Error(c, apperrors.ErrNotFound("文档不存在"))
+			return nil, apperrors.ErrNotFound("文档不存在")
 		}
-		return response.Error(c, apperrors.ErrInternal(""))
+		return nil, apperrors.ErrInternal("")
 	}
-	return response.OK(c, out)
+	return out, nil
 }
 
-func (h *DocHandler) CreatePost(c fiber.Ctx) error {
-	var req dto.DocCreateRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
-	}
-	user := middleware.MustGetUser(c)
-	doc, err := h.svc.Create(c.Context(), user.ID, req)
+type createPostInput struct {
+	Body dto.DocCreateRequest
+}
+
+func (h *DocHandler) CreatePost(ctx context.Context, in *createPostInput) (*model.Doc, error) {
+	user := middleware.MustGetUser(ctx)
+	doc, err := h.svc.Create(ctx, user.ID, in.Body)
 	if err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
+		return nil, apperrors.ErrBadRequest(err.Error())
 	}
-	return response.OK(c, doc)
+	return doc, nil
 }
 
-func (h *DocHandler) UpdatePost(c fiber.Ctx) error {
-	id, appErr := docID(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	var req dto.DocUpdateRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
-	}
-	doc, err := h.svc.Update(c.Context(), id, req)
+type updatePostInput struct {
+	httpapi.PathID
+	Body dto.DocUpdateRequest
+}
+
+func (h *DocHandler) UpdatePost(ctx context.Context, in *updatePostInput) (*model.Doc, error) {
+	doc, err := h.svc.Update(ctx, in.ID, in.Body)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return response.Error(c, apperrors.ErrNotFound("文档不存在"))
+			return nil, apperrors.ErrNotFound("文档不存在")
 		}
-		return response.Error(c, apperrors.ErrBadRequest(err.Error()))
+		return nil, apperrors.ErrBadRequest(err.Error())
 	}
-	return response.OK(c, doc)
+	return doc, nil
 }
 
-func (h *DocHandler) DeletePost(c fiber.Ctx) error {
-	id, appErr := docID(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
+func (h *DocHandler) DeletePost(ctx context.Context, in *httpapi.PathID) (httpapi.Message, error) {
+	if err := h.svc.Delete(ctx, in.ID); err != nil {
+		return "", apperrors.ErrInternal("")
 	}
-	if err := h.svc.Delete(c.Context(), id); err != nil {
-		return response.Error(c, apperrors.ErrInternal(""))
-	}
-	return response.OKMessage(c, "删除成功")
+	return "删除成功", nil
 }

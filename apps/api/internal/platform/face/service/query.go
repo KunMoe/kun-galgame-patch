@@ -2,15 +2,14 @@ package service
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 
 	"kun-galgame-patch-api/internal/platform/face/repository"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/pkg/problem"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 const (
@@ -55,72 +54,72 @@ type PatchQuery struct {
 	IDs  []string
 }
 
-func ParsePatchQuery(c fiber.Ctx) (*PatchQuery, *problem.Problem) {
+func ParsePatchQuery(params url.Values) (*PatchQuery, *problem.Problem) {
 	q := &PatchQuery{Filter: repository.PatchFilter{Limit: DefaultLimit}}
 
-	include, err := ParseInclude(c, PatchIncludes)
+	include, err := ParseInclude(params, PatchIncludes)
 	if err != nil {
 		return nil, err
 	}
 	q.Include = include
 
-	if q.IncludeTotal, err = ParseBool(c, "include_total", false); err != nil {
+	if q.IncludeTotal, err = ParseBool(params, "include_total", false); err != nil {
 		return nil, err
 	}
 
-	nsfw, err := ParseBool(c, "nsfw", false)
+	nsfw, err := ParseBool(params, "nsfw", false)
 	if err != nil {
 		return nil, err
 	}
 	if !nsfw {
-		q.Filter.ContentLimit = utils.ContentLimitSFW
+		q.Filter.ContentLimit = filter.SFW
 	}
 
-	if q.Filter.Types, err = parseEnumCSV(c, "type", PatchTypes); err != nil {
+	if q.Filter.Types, err = parseEnumCSV(params, "type", PatchTypes); err != nil {
 		return nil, err
 	}
-	if q.Filter.Language, err = parseEnumCSV(c, "language", PatchLanguages); err != nil {
+	if q.Filter.Language, err = parseEnumCSV(params, "language", PatchLanguages); err != nil {
 		return nil, err
 	}
-	if q.Filter.Platform, err = parseEnumCSV(c, "platform", PatchPlatforms); err != nil {
+	if q.Filter.Platform, err = parseEnumCSV(params, "platform", PatchPlatforms); err != nil {
 		return nil, err
 	}
-	if q.Filter.HasResources, err = parseOptionalBool(c, "has_resources"); err != nil {
-		return nil, err
-	}
-
-	if err = q.parseBatch(c); err != nil {
+	if q.Filter.HasResources, err = parseOptionalBool(params, "has_resources"); err != nil {
 		return nil, err
 	}
 
-	if q.Filter.Limit, err = ParseLimit(c, q.Filter.Batch); err != nil {
+	if err = q.parseBatch(params); err != nil {
+		return nil, err
+	}
+
+	if q.Filter.Limit, err = ParseLimit(params, q.Filter.Batch); err != nil {
 		return nil, err
 	}
 	// A batch answers a set, so sort and cursor have nothing to act on. Saying
 	// so is better than accepting them and returning something else.
 	if q.Filter.Batch {
-		if c.Query("cursor") != "" {
+		if params.Get("cursor") != "" {
 			return nil, problem.Param(problem.CodeInvalidParameter, "cursor",
 				problem.ReasonNotAllowedValue, "cursor cannot be combined with ids= or refs=")
 		}
-		if c.Query("sort") != "" {
+		if params.Get("sort") != "" {
 			return nil, problem.Param(problem.CodeInvalidParameter, "sort",
 				problem.ReasonNotAllowedValue, "sort cannot be combined with ids= or refs=")
 		}
 		return q, nil
 	}
 
-	if q.Filter.Sort, err = parseSort(c); err != nil {
+	if q.Filter.Sort, err = parseSort(params); err != nil {
 		return nil, err
 	}
-	if q.Filter.Offset, err = ParseCursor(c); err != nil {
+	if q.Filter.Offset, err = ParseCursor(params); err != nil {
 		return nil, err
 	}
 	return q, nil
 }
 
-func (q *PatchQuery) parseBatch(c fiber.Ctx) *problem.Problem {
-	rawIDs, rawRefs := c.Query("ids"), c.Query("refs")
+func (q *PatchQuery) parseBatch(params url.Values) *problem.Problem {
+	rawIDs, rawRefs := params.Get("ids"), params.Get("refs")
 	if rawIDs != "" && rawRefs != "" {
 		return problem.Param(problem.CodeInvalidParameter, "refs",
 			problem.ReasonNotAllowedValue, "ids and refs cannot be combined; use one anchor per request")
@@ -196,12 +195,12 @@ func splitBatch(raw, name string) ([]string, *problem.Problem) {
 // ParseLimit is one rule in one place: the "not clamped" contract is written
 // into the error text, and a second copy for the sub-collections would be a
 // second answer to the same question.
-func ParseResourceTypes(c fiber.Ctx) ([]string, *problem.Problem) {
-	return parseEnumCSV(c, "type", PatchTypes)
+func ParseResourceTypes(q url.Values) ([]string, *problem.Problem) {
+	return parseEnumCSV(q, "type", PatchTypes)
 }
 
-func ParseLimit(c fiber.Ctx, batch bool) (int, *problem.Problem) {
-	raw := c.Query("limit")
+func ParseLimit(q url.Values, batch bool) (int, *problem.Problem) {
+	raw := q.Get("limit")
 	if raw == "" {
 		if batch {
 			return MaxBatchIDs, nil
@@ -224,8 +223,8 @@ func ParseLimit(c fiber.Ctx, batch bool) (int, *problem.Problem) {
 	return n, nil
 }
 
-func parseSort(c fiber.Ctx) (string, *problem.Problem) {
-	raw := c.Query("sort")
+func parseSort(q url.Values) (string, *problem.Problem) {
+	raw := q.Get("sort")
 	if raw == "" {
 		return repository.SortKeys[0], nil
 	}

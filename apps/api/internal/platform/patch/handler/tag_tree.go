@@ -1,19 +1,22 @@
 package handler
 
 import (
-	"kun-galgame-patch-api/pkg/response"
+	"context"
 
-	"github.com/gofiber/fiber/v3"
+	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
+	"kun-galgame-patch-api/pkg/response"
 )
 
-func (h *PatchHandler) TagDescendants(c fiber.Ctx) error {
-	tagID, idErr := tagIDParam(c)
-	if idErr != nil {
-		return response.Error(c, idErr)
-	}
-	items, err := h.galgame.TagDescendants(c.Context(), tagID)
+type tagTree struct {
+	Items []galgameClient.TagNode `json:"items"`
+}
+
+func (h *PatchHandler) TagDescendants(ctx context.Context, in *httpapi.PathID64) (*tagTree, error) {
+	items, err := h.galgame.TagDescendants(ctx, in.ID)
 	if err != nil {
-		return response.Upstream(c, err, "标签不存在")
+		return nil, response.Upstream(ctx, err, "标签不存在")
 	}
-	return response.OK(c, fiber.Map{"items": items})
+	return &tagTree{Items: items}, nil
 }

@@ -2,11 +2,12 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log"
-	"os"
+	"net/http"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"kun-galgame-patch-api/internal/app"
 	"kun-galgame-patch-api/pkg/config"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/joho/godotenv"
 )
+
+// Docker follows SIGTERM with SIGKILL after ten seconds.
+const shutdownTimeout = 8 * time.Second
 
 func main() {
 	_ = godotenv.Load()
@@ -27,26 +31,30 @@ func main() {
 	logger.Init(cfg.Server.Mode)
 
 	application := app.New(cfg)
-	application.RegisterRoutes()
+	server := &http.Server{
+		Addr:              ":" + cfg.Server.Port,
+		Handler:           application.Handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    32 << 10,
+	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	go func() {
-		addr := fmt.Sprintf(":%s", cfg.Server.Port)
-		log.Printf("Server starting on %s", addr)
-		if err := application.Fiber.Listen(addr); err != nil {
+		log.Printf("Server starting on %s", server.Addr)
+		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("Failed to start server: %v", err)
 		}
 	}()
-
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	<-ctx.Done()
 
 	log.Println("Shutting down server...")
-	if err := application.Fiber.ShutdownWithContext(context.Background()); err != nil {
+	drain, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(drain); err != nil {
 		log.Printf("Server forced to shutdown: %v", err)
 	}
-	if application.CronStop != nil {
-		application.CronStop()
-	}
+	application.Close()
 	log.Println("Server exited")
 }

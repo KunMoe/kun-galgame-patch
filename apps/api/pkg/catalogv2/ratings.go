@@ -14,14 +14,14 @@ import (
 const RatingChangesLimit = 100
 
 type RatingAspects struct {
-	Art         *int `json:"art"`
-	Story       *int `json:"story"`
-	Music       *int `json:"music"`
-	Character   *int `json:"character"`
-	Route       *int `json:"route"`
-	System      *int `json:"system"`
-	Voice       *int `json:"voice"`
-	ReplayValue *int `json:"replay_value"`
+	Art         *int `json:"art" required:"false"`
+	Story       *int `json:"story" required:"false"`
+	Music       *int `json:"music" required:"false"`
+	Character   *int `json:"character" required:"false"`
+	Route       *int `json:"route" required:"false"`
+	System      *int `json:"system" required:"false"`
+	Voice       *int `json:"voice" required:"false"`
+	ReplayValue *int `json:"replay_value" required:"false"`
 }
 
 // UserRating is one person's rating of one work, the same on every NextMoe

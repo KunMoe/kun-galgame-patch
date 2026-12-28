@@ -8,11 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"kun-galgame-patch-api/internal/middleware"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/testutil"
 	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
-	"kun-galgame-patch-api/pkg/config"
 )
 
 const withdrawGID = 9000
@@ -67,7 +65,7 @@ func withdrawWith(t *testing.T, fake *withdrawFake) *withdrawFake {
 
 	h := New(nil, galgameClient.NewWithKey(srv.URL, "nm_test_key"), nil, nil, nil)
 	ta := testutil.NewTestApp(t)
-	ta.App.Delete("/galgame/:gid", middleware.Auth(ta.RDB, config.OAuthConfig{}), h.WithdrawGalgameSubmission)
+	h.Register(ta.Router)
 	session := ta.CreateTestSession(t, 42)
 
 	resp := ta.Request(t, http.MethodDelete, fmt.Sprintf("/galgame/%d", withdrawGID), "", session)

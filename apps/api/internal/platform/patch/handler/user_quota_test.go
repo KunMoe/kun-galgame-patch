@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,16 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
+
 	"kun-galgame-patch-api/internal/platform/favorite"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/patch/service"
 	"kun-galgame-patch-api/internal/platform/usercache"
 	"kun-galgame-patch-api/internal/testutil"
 	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
-	"kun-galgame-patch-api/pkg/config"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 const appKey = "nm_test_key"
@@ -111,7 +110,7 @@ func TestTheHeartCostsOneShelfWalkPerTTLNotOneCallPerView(t *testing.T) {
 		"GET /v2/me/folders":         `{"object":"list","items":[{"id":"9","is_default":true,"item_count":1}]}`,
 		"GET /v2/me/folders/9/items": `{"object":"list","items":[{"folder_id":"9","work_id":"9000"}]}`,
 	})
-	ta.App.Get("/patch/:id/favorite", middleware.Auth(ta.RDB, config.OAuthConfig{}), h.GetFavorite)
+	h.Register(ta.Router)
 
 	for _, tc := range []struct {
 		id   int
@@ -130,7 +129,7 @@ func TestTheHeartCostsOneShelfWalkPerTTLNotOneCallPerView(t *testing.T) {
 // A shelf catalog cannot read is drawn as not favourited; the page never fails.
 func TestAnUnreadableShelfIsAnEmptyHeartNotAnError(t *testing.T) {
 	_, h, ta, session := newQuotaApp(t, map[string]string{})
-	ta.App.Get("/patch/:id/favorite", middleware.Auth(ta.RDB, config.OAuthConfig{}), h.GetFavorite)
+	h.Register(ta.Router)
 	data := ok(t, ta.Request(t, http.MethodGet, "/patch/9000/favorite", "", session))
 	if data["favorited"] != false {
 		t.Fatalf("favorited = %v", data["favorited"])
@@ -161,9 +160,9 @@ func TestAnUploadAdoptsTheWorkUnlessItIsLiveHere(t *testing.T) {
 				"POST /v2/me/claims":       `{"object":"claim","id":"9000","state":"draft"}`,
 				"PATCH /v2/me/claims/9000": `{"object":"claim","id":"9000","state":"live"}`,
 			})
-			ta.App.Post("/upload", middleware.Auth(ta.RDB, config.OAuthConfig{}), func(c fiber.Ctx) error {
-				h.adoptUnlessLive(c, 9000)
-				return c.SendStatus(http.StatusOK)
+			httpapi.Post(ta.User(), "/upload", "", func(ctx context.Context, _ *struct{}) (httpapi.Message, error) {
+				h.adoptUnlessLive(ctx, 9000)
+				return httpapi.Done, nil
 			})
 			ta.Request(t, http.MethodPost, "/upload", "", session)
 			if f.total() != tc.want {
@@ -182,7 +181,7 @@ func TestTheWizardNamesAPendingClaimByItsWorkID(t *testing.T) {
 		"GET /v2/me/claims": `{"object":"list","items":[{"object":"claim","id":"77","state":"pending",` +
 			`"display_name":"白恋サクラ","site":"kungal","product_work_id":"4242"}]}`,
 	})
-	ta.App.Get("/galgame/search/publish", middleware.Auth(ta.RDB, config.OAuthConfig{}), h.SearchGalgameForPublish)
+	h.Register(ta.Router)
 	data := ok(t, ta.Request(t, http.MethodGet, "/galgame/search/publish?q=", "", session))
 	pending, _ := data["pending"].([]any)
 	if len(pending) != 1 {
@@ -201,9 +200,7 @@ func TestThePublishWizardAsksForOwnSubmissionsOncePerMinute(t *testing.T) {
 		"GET /v2/me/claims/9000":   `{"object":"claim","id":"9000","state":"live"}`,
 		"PATCH /v2/me/claims/9000": `{"object":"claim","id":"9000","state":"draft"}`,
 	})
-	auth := middleware.Auth(ta.RDB, config.OAuthConfig{})
-	ta.App.Get("/galgame/search/publish", auth, h.SearchGalgameForPublish)
-	ta.App.Delete("/galgame/:gid", auth, h.WithdrawGalgameSubmission)
+	h.Register(ta.Router)
 
 	for _, q := range []string{"白", "白恋", "白恋サ", "nothing"} {
 		data := ok(t, ta.Request(t, http.MethodGet, "/galgame/search/publish?q="+url.QueryEscape(q), "", session))
@@ -238,7 +235,7 @@ func TestOpeningAFolderAsksThePublicLaneFirst(t *testing.T) {
 		"GET /v2/me/folders/6":       `{"id":"6","owner_uid":"42","name":"私藏","visibility":"private"}`,
 		"GET /v2/me/folders/6/items": `{"object":"list","items":[]}`,
 	})
-	ta.App.Get("/folder/:folderId", middleware.OptionalAuth(ta.RDB, config.OAuthConfig{}), h.FolderDetail)
+	h.Register(ta.Router)
 
 	data := ok(t, ta.Request(t, http.MethodGet, "/folder/5", "", session))
 	if data["folder"].(map[string]any)["name"] != "公开" || f.total() != 0 {

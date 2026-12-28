@@ -5,17 +5,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
-	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/testutil"
+
 	"kun-galgame-patch-api/internal/platform/comment/service"
 	"kun-galgame-patch-api/internal/platform/community/anchor"
 	"kun-galgame-patch-api/pkg/communityclient"
-	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/upstream"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 // Bodies as infra's community service writes them: handler/auth.go for the
@@ -50,12 +47,12 @@ var resolvedPost = ok(map[string]any{"posts": []any{map[string]any{
 
 var noPosts = ok(map[string]any{"posts": []any{}})
 
-func testApp(t *testing.T, routes map[string]reply) *fiber.App {
+func testApp(t *testing.T, routes map[string]reply) *testutil.TestApp {
 	app, _ := recordingApp(t, routes)
 	return app
 }
 
-func recordingApp(t *testing.T, routes map[string]reply) (*fiber.App, *[]*http.Request) {
+func recordingApp(t *testing.T, routes map[string]reply) (*testutil.TestApp, *[]*http.Request) {
 	t.Helper()
 	var seen []*http.Request
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,32 +75,15 @@ func recordingApp(t *testing.T, routes map[string]reply) (*fiber.App, *[]*http.R
 	svc := service.New(community, nil, anchor.New(nil, nil), nil, nil, nil, nil, nil, nil)
 	h := New(svc, nil, nil)
 
-	app := fiber.New()
-	app.Use(func(c fiber.Ctx) error {
-		c.Locals("user", &middleware.UserInfo{ID: 3})
-		return c.Next()
-	})
-	app.Get("/patch/:id/comment", h.GetPatchComments)
-	app.Post("/patch/:id/comment", h.CreatePatchComment)
-	app.Put("/patch/comment/:postId", h.UpdateComment)
-	app.Put("/patch/comment/:postId/like", h.LikeComment)
-	app.Delete("/patch/comment/:postId/like", h.UnlikeComment)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 	return app, &seen
 }
 
-func call(t *testing.T, app *fiber.App, method, path, body string) (int, response.Response) {
+func call(t *testing.T, app *testutil.TestApp, method, path, body string) (int, testutil.Answer) {
 	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	res, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out response.Response
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
-		t.Fatal(err)
-	}
-	return res.StatusCode, out
+	res := app.Request(t, method, path, body, app.CreateTestSession(t, 3))
+	return res.StatusCode, testutil.ParseResponse(t, res)
 }
 
 func TestWallRead(t *testing.T) {

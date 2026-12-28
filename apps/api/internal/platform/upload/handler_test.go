@@ -1,36 +1,24 @@
 package upload
 
 import (
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"context"
+	stderrors "errors"
 	"testing"
+
+	"kun-galgame-patch-api/pkg/errors"
 
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/imageclient"
 	"kun-galgame-patch-api/pkg/upstream"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-func answer(t *testing.T, fn func(fiber.Ctx, error) error, err error) (int, int, string) {
+func answer(t *testing.T, fn func(context.Context, error) error, err error) (int, int, string) {
 	t.Helper()
-	app := fiber.New()
-	app.Get("/", func(c fiber.Ctx) error { return fn(c, err) })
-	res, rerr := app.Test(httptest.NewRequest(http.MethodGet, "/", nil))
-	if rerr != nil {
-		t.Fatal(rerr)
+	refused, ok := stderrors.AsType[*errors.AppError](fn(t.Context(), err))
+	if !ok {
+		t.Fatalf("%v became no AppError", err)
 	}
-	raw, _ := io.ReadAll(res.Body)
-	var body struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	}
-	if jerr := json.Unmarshal(raw, &body); jerr != nil {
-		t.Fatalf("body %q: %v", raw, jerr)
-	}
-	return res.StatusCode, body.Code, body.Message
+	return refused.HTTPStatus, refused.Code, refused.Message
 }
 
 func artifactErr(kind upstream.Kind, status int, cause error) error {

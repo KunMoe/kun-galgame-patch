@@ -1,50 +1,63 @@
 package handler
 
 import (
-	"encoding/json"
+	"context"
 	stderrors "errors"
 
 	"kun-galgame-patch-api/internal/middleware"
+	"kun-galgame-patch-api/internal/platform/user/service"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/response"
-
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-patch-api/pkg/userclient"
 )
 
-func creatorErr(c fiber.Ctx, err error) error {
+func creatorErr(ctx context.Context, err error) error {
 	var appErr *errors.AppError
 	if stderrors.As(err, &appErr) {
-		return response.Error(c, appErr)
+		return appErr
 	}
-	return response.Upstream(c, err, "")
+	return response.Upstream(ctx, err, "")
 }
 
-func (h *UserHandler) CreatorStatus(c fiber.Ctx) error {
-	userID := middleware.GetUserID(c)
-	token := middleware.GetAccessToken(c)
-	if userID == 0 || token == "" {
-		return response.Error(c, errors.ErrUnauthorized())
-	}
-	elig, app, err := h.service.CreatorStatus(c.Context(), userID, token)
-	if err != nil {
-		return creatorErr(c, err)
-	}
-	return response.OK(c, fiber.Map{"eligibility": elig, "application": app})
+type creatorStatus struct {
+	Eligibility *service.CreatorEligibility    `json:"eligibility"`
+	Application *userclient.CreatorApplication `json:"application"`
 }
 
-func (h *UserHandler) CreatorApply(c fiber.Ctx) error {
-	userID := middleware.GetUserID(c)
-	token := middleware.GetAccessToken(c)
+func (h *UserHandler) CreatorStatus(ctx context.Context, _ *struct{}) (*creatorStatus, error) {
+	userID := middleware.GetUserID(ctx)
+	token := middleware.GetAccessToken(ctx)
 	if userID == 0 || token == "" {
-		return response.Error(c, errors.ErrUnauthorized())
+		return nil, errors.ErrUnauthorized()
 	}
-	var body struct {
-		Message string `json:"message"`
-	}
-	_ = json.Unmarshal(c.Body(), &body)
-	app, err := h.service.ApplyCreator(c.Context(), userID, token, body.Message)
+	elig, app, err := h.service.CreatorStatus(ctx, userID, token)
 	if err != nil {
-		return creatorErr(c, err)
+		return nil, creatorErr(ctx, err)
 	}
-	return response.OK(c, app)
+	return &creatorStatus{Eligibility: elig, Application: app}, nil
+}
+
+type creatorApplyInput struct {
+	Body *creatorApplication
+}
+
+type creatorApplication struct {
+	Message string `json:"message" required:"false"`
+}
+
+func (h *UserHandler) CreatorApply(ctx context.Context, in *creatorApplyInput) (*userclient.CreatorApplication, error) {
+	userID := middleware.GetUserID(ctx)
+	token := middleware.GetAccessToken(ctx)
+	if userID == 0 || token == "" {
+		return nil, errors.ErrUnauthorized()
+	}
+	message := ""
+	if in.Body != nil {
+		message = in.Body.Message
+	}
+	app, err := h.service.ApplyCreator(ctx, userID, token, message)
+	if err != nil {
+		return nil, creatorErr(ctx, err)
+	}
+	return app, nil
 }

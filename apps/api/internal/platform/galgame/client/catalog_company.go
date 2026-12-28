@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"net/url"
 	"sort"
 
 	"kun-galgame-patch-api/pkg/catalogv2"
@@ -26,17 +25,18 @@ type companyRoster struct {
 	imprint int64
 }
 
-func (c *Client) companyMembers(ctx context.Context, id int64, q url.Values, gate catalogGate, exclude catalogv2.TagExclusion) (*companyRoster, error) {
-	works, walked, err := c.companyRollupWorks(ctx, id, gate, exclude)
+func (c *Client) companyMembers(ctx context.Context, id int64, q MemberQuery) (*companyRoster, error) {
+	gate := gateFor(q.ContentLimit)
+	works, walked, err := c.companyRollupWorks(ctx, id, gate, q.Exclude)
 	if err != nil {
 		return nil, err
 	}
 	if !walked {
-		members, total, err := c.taxonomyMembers(ctx, "company_id", id, q, gate, exclude)
+		direct, err := c.taxonomyMembers(ctx, "company_id", id, q)
 		if err != nil {
 			return nil, err
 		}
-		return &companyRoster{members: members, total: total, own: total}, nil
+		return &companyRoster{members: direct.Items, total: direct.Total, own: direct.Total}, nil
 	}
 
 	rows := make([]catalogWorkListItem, 0, len(works))
@@ -64,12 +64,11 @@ func (c *Client) companyMembers(ctx context.Context, id int64, q url.Values, gat
 		return x.ID > y.ID
 	})
 
-	page, limit := taxonomyPageWindow(q)
 	total := int64(len(order))
-	start := (page - 1) * limit
-	members := make([]GalgameBrief, 0, limit)
-	shown := make([]int64, 0, limit)
-	for i := start; i < len(order) && i < start+limit; i++ {
+	start := (q.Page - 1) * q.Limit
+	members := make([]GalgameBrief, 0, q.Limit)
+	shown := make([]int64, 0, q.Limit)
+	for i := start; i < len(order) && i < start+q.Limit; i++ {
 		it := rows[order[i]]
 		members = append(members, catalogItemToBrief(&it))
 		shown = append(shown, it.ID)

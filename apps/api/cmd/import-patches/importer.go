@@ -13,10 +13,10 @@ import (
 
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	"kun-galgame-patch-api/internal/platform/patch/model"
 	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/artifactclient"
-	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -112,7 +112,7 @@ func (imp *Importer) ensurePatch(ctx context.Context, galgameID int, vndbID stri
 
 	var releaseDate *time.Time
 	if env, gErr := imp.galgame.GetGalgame(ctx, galgameID, ""); gErr == nil && env != nil && env.Galgame.ReleaseDate != nil {
-		releaseDate = utils.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
+		releaseDate = filter.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
 	}
 
 	err := imp.repo.CreatePatch(ctx, &model.Patch{ID: galgameID, VndbID: vndbID, UserID: imp.userID, ReleaseDate: releaseDate})

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"kun-galgame-patch-api/internal/constants"
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/platform/upload/sqlcgen"
 	"kun-galgame-patch-api/pkg/artifactclient"
@@ -86,17 +85,15 @@ func (s *Service) RequireOwner(ctx context.Context, uuid string, userID int) err
 	return nil
 }
 
-const oneGiB int64 = 1024 * 1024 * 1024
-
-func (s *Service) validatePreUpload(ctx context.Context, userID int, fileName string, declaredSize int64, tier constants.UploadTier) error {
+func (s *Service) validatePreUpload(ctx context.Context, userID int, fileName string, declaredSize int64, tier Tier) error {
 	if declaredSize <= 0 || declaredSize > tier.MaxFileSize {
 		return apperrors.ErrBadRequest(fmt.Sprintf("文件大小超过 %d GB 上限", tier.MaxFileSize/oneGiB))
 	}
 	ext := strings.ToLower(filepath.Ext(fileName))
-	if !slices.Contains(constants.AllowedResourceExtensions, ext) {
+	if !slices.Contains(allowedResourceExtensions, ext) {
 		return apperrors.ErrBadRequest("不支持的文件类型: " + ext)
 	}
-	if tier.DailyLimit == constants.UnlimitedDailyUpload {
+	if tier.DailyLimit == UnlimitedDailyUpload {
 		return nil
 	}
 	used, err := s.q.GetDailyUpload(ctx, userID)
@@ -141,7 +138,7 @@ func (s *Service) ReleaseDailyImage(ctx context.Context, userID int) {
 	}
 }
 
-func (s *Service) Init(ctx context.Context, userID int, tier constants.UploadTier, req InitRequest) (*InitResponse, error) {
+func (s *Service) Init(ctx context.Context, userID int, tier Tier, req InitRequest) (*InitResponse, error) {
 	if err := s.validatePreUpload(ctx, userID, req.FileName, req.FileSize, tier); err != nil {
 		return nil, err
 	}
@@ -187,7 +184,7 @@ func (s *Service) Init(ctx context.Context, userID int, tier constants.UploadTie
 	return resp, nil
 }
 
-func (s *Service) Complete(ctx context.Context, userID int, tier constants.UploadTier, req CompleteRequest) (*CompleteResponse, error) {
+func (s *Service) Complete(ctx context.Context, userID int, tier Tier, req CompleteRequest) (*CompleteResponse, error) {
 	if err := s.RequireOwner(ctx, req.ArtifactUUID, userID); err != nil {
 		return nil, err
 	}
@@ -217,7 +214,7 @@ var errOverDailyUpload = apperrors.ErrBadRequest("超过今日上传限额，文
 // deductQuotaOnce runs after the artifact service has stored the file, so a
 // local failure is logged and the upload still succeeds: an error here sent the
 // reader back to upload a file that was already stored.
-func (s *Service) deductQuotaOnce(ctx context.Context, userID int, uuid string, size int64, tier constants.UploadTier) error {
+func (s *Service) deductQuotaOnce(ctx context.Context, userID int, uuid string, size int64, tier Tier) error {
 	first, err := s.markCompleteOnce(ctx, uuid)
 	if err != nil {
 		slog.Error("upload complete: quota not deducted", "artifact_uuid", uuid, "user_id", userID, "error", err)
@@ -227,7 +224,7 @@ func (s *Service) deductQuotaOnce(ctx context.Context, userID int, uuid string, 
 		return nil
 	}
 
-	limited := tier.DailyLimit != constants.UnlimitedDailyUpload
+	limited := tier.DailyLimit != UnlimitedDailyUpload
 	n, err := s.q.SpendDailyUpload(ctx, sqlcgen.SpendDailyUploadParams{
 		ID: userID, Size: size, Unlimited: !limited, DailyLimit: tier.DailyLimit,
 	})

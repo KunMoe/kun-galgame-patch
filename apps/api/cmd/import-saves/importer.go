@@ -9,9 +9,9 @@ import (
 
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/catalogv2"
-	"kun-galgame-patch-api/pkg/utils"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -206,7 +206,7 @@ func (imp *importer) ensurePage(ctx context.Context, workID int) (status, error)
 	}
 	var releaseDate *time.Time
 	if env, err := imp.catalog.GetGalgame(ctx, workID, ""); err == nil && env != nil && env.Galgame.ReleaseDate != nil {
-		releaseDate = utils.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
+		releaseDate = filter.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
 	}
 	err = database.InTx(ctx, imp.db, func(tx pgx.Tx) error {
 		if err := patchRepo.EnsureUser(ctx, tx, imp.userID); err != nil {

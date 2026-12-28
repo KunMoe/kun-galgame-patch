@@ -1,25 +1,25 @@
 package dto
 
 type DocCreateRequest struct {
-	Category        string `json:"category" validate:"required,min=1,max=64"`
-	Name            string `json:"name" validate:"required,min=1,max=128"`
-	Title           string `json:"title" validate:"required,min=1,max=255"`
-	Description     string `json:"description" validate:"max=2000"`
-	Content         string `json:"content" validate:"required,min=1"`
-	BannerImageHash string `json:"banner_image_hash" validate:"omitempty,len=64,hexadecimal"`
-	Date            string `json:"date" validate:"omitempty,datetime=2006-01-02"`
-	Status          *int   `json:"status" validate:"omitempty,oneof=0 1"`
-	Pin             *bool  `json:"pin"`
+	Category        string `json:"category" minLength:"1" maxLength:"64"`
+	Name            string `json:"name" minLength:"1" maxLength:"128"`
+	Title           string `json:"title" minLength:"1" maxLength:"255"`
+	Description     string `json:"description" required:"false" maxLength:"2000"`
+	Content         string `json:"content" minLength:"1"`
+	BannerImageHash string `json:"banner_image_hash" required:"false" pattern:"^([0-9a-fA-F]{64})?$"`
+	Date            string `json:"date" required:"false" pattern:"^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"`
+	Status          *int   `json:"status" required:"false" enum:"0,1"`
+	Pin             *bool  `json:"pin" required:"false"`
 }
 
 type DocUpdateRequest struct {
-	Category        *string `json:"category" validate:"omitempty,min=1,max=64"`
-	Name            *string `json:"name" validate:"omitempty,min=1,max=128"`
-	Title           *string `json:"title" validate:"omitempty,min=1,max=255"`
-	Description     *string `json:"description" validate:"omitempty,max=2000"`
-	Content         *string `json:"content" validate:"omitempty,min=1"`
-	BannerImageHash *string `json:"banner_image_hash"`
-	Date            *string `json:"date" validate:"omitempty,datetime=2006-01-02"`
-	Status          *int    `json:"status" validate:"omitempty,oneof=0 1"`
-	Pin             *bool   `json:"pin"`
+	Category        *string `json:"category" required:"false" minLength:"1" maxLength:"64"`
+	Name            *string `json:"name" required:"false" minLength:"1" maxLength:"128"`
+	Title           *string `json:"title" required:"false" minLength:"1" maxLength:"255"`
+	Description     *string `json:"description" required:"false" maxLength:"2000"`
+	Content         *string `json:"content" required:"false" minLength:"1"`
+	BannerImageHash *string `json:"banner_image_hash" required:"false"`
+	Date            *string `json:"date" required:"false" pattern:"^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"`
+	Status          *int    `json:"status" required:"false" enum:"0,1"`
+	Pin             *bool   `json:"pin" required:"false"`
 }

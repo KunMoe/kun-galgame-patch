@@ -1,19 +1,16 @@
 package handler
 
 import (
-	"strconv"
-	"strings"
+	"context"
 
+	"kun-galgame-patch-api/internal/infrastructure/httpapi"
 	"kun-galgame-patch-api/internal/middleware"
 	"kun-galgame-patch-api/internal/platform/comment/service"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
+	"kun-galgame-patch-api/internal/platform/galgame/filter"
 	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/perm"
-	"kun-galgame-patch-api/pkg/response"
-	"kun-galgame-patch-api/pkg/utils"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type Handler struct {
@@ -26,321 +23,269 @@ func New(svc *service.Service, galgame *galgameClient.Client, patches *patchRepo
 	return &Handler{service: svc, galgame: galgame, patches: patches}
 }
 
-type wallRequest struct {
-	Sort string `query:"sort" validate:"omitempty,oneof=oldest newest top"`
+type WallRequest struct {
+	Sort string `query:"sort" enum:"oldest,newest,top"`
 	// Cursor is bound to the sort that minted it.
-	Cursor string `query:"cursor" validate:"omitempty,max=256"`
-	Limit  int    `query:"limit" validate:"omitempty,min=1,max=50"`
+	Cursor string `query:"cursor" maxLength:"256"`
+	Limit  int    `query:"limit" minimum:"1" maximum:"50"`
 }
 
-func (r wallRequest) query() service.WallQuery {
+func (r WallRequest) query() service.WallQuery {
 	return service.WallQuery{Sort: r.Sort, Cursor: r.Cursor, Limit: r.Limit}
 }
 
 type createRequest struct {
-	Content       string `json:"content" validate:"required,min=1,max=10007"`
-	ReplyToPostID *int64 `json:"reply_to_post_id"`
-	SubmitKey     string `json:"submit_key" validate:"omitempty,max=64"`
+	Content       string `json:"content" minLength:"1" maxLength:"10007"`
+	ReplyToPostID *int64 `json:"reply_to_post_id" required:"false"`
+	SubmitKey     string `json:"submit_key" required:"false" maxLength:"64"`
 }
 
 type updateRequest struct {
-	Content string `json:"content" validate:"required,min=1,max=10007"`
-	Reason  string `json:"reason"`
+	Content string `json:"content" minLength:"1" maxLength:"10007"`
+	Reason  string `json:"reason" required:"false"`
 }
 
 type flagRequest struct {
-	Reason int32  `json:"reason" validate:"min=0,max=4"`
-	Note   string `json:"note" validate:"omitempty,max=500"`
+	Reason int32  `json:"reason" required:"false" minimum:"0" maximum:"4"`
+	Note   string `json:"note" required:"false" maxLength:"500"`
 }
 
-func (h *Handler) GetPatchComments(c fiber.Ctx) error {
-	patchID, appErr := idParam(c, "id")
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	if !h.gate(c, patchID) {
-		return response.Error(c, errors.ErrNotFound("patch not found"))
-	}
-	var req wallRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+type getPatchCommentsInput struct {
+	httpapi.PathID
+	WallRequest
+	filter.Audience
+}
+
+func (h *Handler) GetPatchComments(ctx context.Context, in *getPatchCommentsInput) (*service.Page, error) {
+	if !h.gate(ctx, in.ID, in.Limited()) {
+		return nil, errors.ErrNotFound("patch not found")
 	}
 
-	page, err := h.service.Wall(c.Context(), service.PatchSurface(patchID),
-		middleware.GetUserID(c), req.query())
+	page, err := h.service.Wall(ctx, service.PatchSurface(in.ID),
+		middleware.GetUserID(ctx), in.query())
 	if err != nil {
-		return fail(c, err, onRead)
+		return nil, fail(ctx, err, onRead)
 	}
-	return response.OK(c, page)
+	return page, nil
 }
 
-func (h *Handler) GetResourceComments(c fiber.Ctx) error {
-	surface, appErr := h.resourceSurface(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	var req wallRequest
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
+type getResourceCommentsInput struct {
+	WallRequest
+	filter.Audience
+	httpapi.PathID
+}
 
-	page, err := h.service.Wall(c.Context(), surface, middleware.GetUserID(c), req.query())
+func (h *Handler) GetResourceComments(ctx context.Context, in *getResourceCommentsInput) (*service.Page, error) {
+	surface, err := h.resourceSurface(ctx, in.ID, in.Limited())
 	if err != nil {
-		return fail(c, err, onRead)
-	}
-	return response.OK(c, page)
-}
-
-func (h *Handler) CreatePatchComment(c fiber.Ctx) error {
-	patchID, appErr := idParam(c, "id")
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	if !h.gate(c, patchID) {
-		return response.Error(c, errors.ErrNotFound("patch not found"))
-	}
-	var req createRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+		return nil, err
 	}
 
-	user := middleware.MustGetUser(c)
-	item, err := h.service.Create(c.Context(), service.PatchSurface(patchID), user.ID, req.Content, req.ReplyToPostID, req.SubmitKey)
+	page, err := h.service.Wall(ctx, surface, middleware.GetUserID(ctx), in.query())
 	if err != nil {
-		return fail(c, err, onCreate)
+		return nil, fail(ctx, err, onRead)
 	}
-	return response.OK(c, item)
+	return page, nil
 }
 
-func (h *Handler) CreateResourceComment(c fiber.Ctx) error {
-	surface, appErr := h.resourceSurface(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	var req createRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
+type createPatchCommentInput struct {
+	httpapi.PathID
+	filter.Audience
+	Body createRequest
+}
+
+func (h *Handler) CreatePatchComment(ctx context.Context, in *createPatchCommentInput) (*service.Item, error) {
+	if !h.gate(ctx, in.ID, in.Limited()) {
+		return nil, errors.ErrNotFound("patch not found")
 	}
 
-	user := middleware.MustGetUser(c)
-	item, err := h.service.Create(c.Context(), surface, user.ID, req.Content, req.ReplyToPostID, req.SubmitKey)
+	user := middleware.MustGetUser(ctx)
+	item, err := h.service.Create(ctx, service.PatchSurface(in.ID), user.ID, in.Body.Content, in.Body.ReplyToPostID, in.Body.SubmitKey)
 	if err != nil {
-		return fail(c, err, onCreate)
+		return nil, fail(ctx, err, onCreate)
 	}
-	return response.OK(c, item)
+	return item, nil
 }
 
-func (h *Handler) UpdateComment(c fiber.Ctx) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	var req updateRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
+type createResourceCommentInput struct {
+	filter.Audience
+	Body createRequest
+	httpapi.PathID
+}
 
-	user := middleware.MustGetUser(c)
-	item, err := h.service.Update(c.Context(), postID, user.ID, middleware.Can(c, perm.CommentEditAny), req.Content, clampReason(req.Reason))
+func (h *Handler) CreateResourceComment(ctx context.Context, in *createResourceCommentInput) (*service.Item, error) {
+	surface, err := h.resourceSurface(ctx, in.ID, in.Limited())
 	if err != nil {
-		return fail(c, err, onEdit)
+		return nil, err
 	}
-	return response.OK(c, item)
-}
 
-func (h *Handler) DeleteComment(c fiber.Ctx) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	user := middleware.MustGetUser(c)
-	if err := h.service.Delete(c.Context(), postID, user.ID, middleware.Can(c, perm.CommentDeleteAny), deleteReason(c)); err != nil {
-		return fail(c, err, onPost)
-	}
-	return response.OKMessage(c, "Comment deleted")
-}
-
-func (h *Handler) LikeComment(c fiber.Ctx) error { return h.setLike(c, true) }
-
-func (h *Handler) UnlikeComment(c fiber.Ctx) error { return h.setLike(c, false) }
-
-func (h *Handler) setLike(c fiber.Ctx, liked bool) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	user := middleware.MustGetUser(c)
-	res, err := h.service.SetLike(c.Context(), postID, user.ID, liked)
+	user := middleware.MustGetUser(ctx)
+	item, err := h.service.Create(ctx, surface, user.ID, in.Body.Content, in.Body.ReplyToPostID, in.Body.SubmitKey)
 	if err != nil {
-		return fail(c, err, onPost)
+		return nil, fail(ctx, err, onCreate)
 	}
-	return response.OK(c, res)
+	return item, nil
 }
 
-func (h *Handler) FlagComment(c fiber.Ctx) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	var req flagRequest
-	if err := utils.ParseAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	user := middleware.MustGetUser(c)
-	if err := h.service.Flag(c.Context(), postID, user.ID, req.Reason, req.Note); err != nil {
-		return fail(c, err, onPost)
-	}
-	return response.OKMessage(c, "举报已提交")
+type updateCommentInput struct {
+	httpapi.PathID64
+	Body updateRequest
 }
 
-func (h *Handler) GetCommentMarkdown(c fiber.Ctx) error {
-	postID, appErr := postIDParam(c)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	md, err := h.service.Markdown(c.Context(), postID)
+func (h *Handler) UpdateComment(ctx context.Context, in *updateCommentInput) (*service.Item, error) {
+	user := middleware.MustGetUser(ctx)
+	item, err := h.service.Update(ctx, in.ID, user.ID, middleware.Can(ctx, perm.CommentEditAny), in.Body.Content, httpapi.ClampReason(in.Body.Reason))
 	if err != nil {
-		return fail(c, err, onPost)
+		return nil, fail(ctx, err, onEdit)
 	}
-	return response.OK(c, fiber.Map{"markdown": md})
+	return item, nil
+}
+
+type deleteCommentInput struct {
+	httpapi.PathID64
+	Body *httpapi.Reason
+}
+
+func (h *Handler) DeleteComment(ctx context.Context, in *deleteCommentInput) (httpapi.Message, error) {
+	user := middleware.MustGetUser(ctx)
+	if err := h.service.Delete(ctx, in.ID, user.ID, middleware.Can(ctx, perm.CommentDeleteAny), in.Body.Text()); err != nil {
+		return "", fail(ctx, err, onPost)
+	}
+	return "Comment deleted", nil
+}
+
+func (h *Handler) LikeComment(ctx context.Context, in *httpapi.PathID64) (*service.LikeResult, error) {
+	return h.setLike(ctx, in.ID, true)
+}
+
+func (h *Handler) UnlikeComment(ctx context.Context, in *httpapi.PathID64) (*service.LikeResult, error) {
+	return h.setLike(ctx, in.ID, false)
+}
+
+func (h *Handler) setLike(ctx context.Context, postID int64, liked bool) (*service.LikeResult, error) {
+	res, err := h.service.SetLike(ctx, postID, middleware.MustGetUser(ctx).ID, liked)
+	if err != nil {
+		return nil, fail(ctx, err, onPost)
+	}
+	return res, nil
+}
+
+type flagCommentInput struct {
+	httpapi.PathID64
+	Body flagRequest
+}
+
+func (h *Handler) FlagComment(ctx context.Context, in *flagCommentInput) (httpapi.Message, error) {
+	user := middleware.MustGetUser(ctx)
+	if err := h.service.Flag(ctx, in.ID, user.ID, in.Body.Reason, in.Body.Note); err != nil {
+		return "", fail(ctx, err, onPost)
+	}
+	return "举报已提交", nil
+}
+
+type commentSource struct {
+	Markdown string `json:"markdown"`
+}
+
+func (h *Handler) GetCommentMarkdown(ctx context.Context, in *httpapi.PathID64) (*commentSource, error) {
+	md, err := h.service.Markdown(ctx, in.ID)
+	if err != nil {
+		return nil, fail(ctx, err, onPost)
+	}
+	return &commentSource{Markdown: md}, nil
+}
+
+type locateCommentInput struct {
+	filter.Audience
+	LegacyID int `query:"legacy_id" required:"true" minimum:"1"`
 }
 
 // Locate resolves a PRE-CUTOVER comment id. It is addressed by query rather
 // than by path so it can never be read as a post id: the two id spaces overlap.
-func (h *Handler) LocateComment(c fiber.Ctx) error {
-	legacyID, err := strconv.Atoi(c.Query("legacy_id"))
-	if err != nil || legacyID <= 0 {
-		return response.Error(c, errors.ErrBadRequest("legacy_id is required"))
-	}
-	res, appErr := h.service.Locate(c.Context(), legacyID)
+func (h *Handler) LocateComment(ctx context.Context, in *locateCommentInput) (*service.LocateResult, error) {
+	res, appErr := h.service.Locate(ctx, in.LegacyID)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	if !h.gate(c, res.GalgameID) {
-		return response.Error(c, errors.ErrNotFound("comment not found"))
+	if !h.gate(ctx, res.GalgameID, in.Limited()) {
+		return nil, errors.ErrNotFound("comment not found")
 	}
-	return response.OK(c, res)
+	return res, nil
+}
+
+type getGlobalCommentsInput struct {
+	filter.Audience
+	Cursor string `query:"cursor" maxLength:"256"`
+	Limit  int    `query:"limit" minimum:"1" maximum:"50"`
 }
 
 // GetGlobalComments is the site-wide newest-comments feed.
-func (h *Handler) GetGlobalComments(c fiber.Ctx) error {
-	var req struct {
-		Cursor string `query:"cursor" validate:"omitempty,max=256"`
-		Limit  int    `query:"limit" validate:"omitempty,min=1,max=50"`
-	}
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	page, err := h.service.SiteFeed(c.Context(), req.Cursor, req.Limit,
-		utils.ContentLimitForListBrowse(c), h.summaryDB())
+func (h *Handler) GetGlobalComments(ctx context.Context, in *getGlobalCommentsInput) (*service.FeedPage, error) {
+	page, err := h.service.SiteFeed(ctx, in.Cursor, in.Limit,
+		in.Limited(), h.summaryDB())
 	if err != nil {
-		return fail(c, err, onRead)
+		return nil, fail(ctx, err, onRead)
 	}
-	return response.OK(c, page)
+	return page, nil
 }
 
-func (h *Handler) SearchComments(c fiber.Ctx) error {
-	var req struct {
-		Q      string `query:"q" validate:"required,max=100"`
-		Cursor string `query:"cursor" validate:"omitempty,max=256"`
-		Limit  int    `query:"limit" validate:"omitempty,min=1,max=50"`
-	}
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
-
-	page, err := h.service.Search(c.Context(), req.Q, req.Cursor, req.Limit,
-		utils.ContentLimitForListBrowse(c), h.summaryDB())
-	if err != nil {
-		return fail(c, err, onRead)
-	}
-	return response.OK(c, page)
+type searchCommentsInput struct {
+	filter.Audience
+	Q      string `query:"q" required:"true" minLength:"1" maxLength:"100"`
+	Cursor string `query:"cursor" maxLength:"256"`
+	Limit  int    `query:"limit" minimum:"1" maximum:"50"`
 }
 
-func (h *Handler) GetUserComments(c fiber.Ctx) error {
-	userID, appErr := idParam(c, "id")
-	if appErr != nil {
-		return response.Error(c, appErr)
+func (h *Handler) SearchComments(ctx context.Context, in *searchCommentsInput) (*service.FeedPage, error) {
+	page, err := h.service.Search(ctx, in.Q, in.Cursor, in.Limit,
+		in.Limited(), h.summaryDB())
+	if err != nil {
+		return nil, fail(ctx, err, onRead)
 	}
+	return page, nil
+}
+
+type getUserCommentsInput struct {
+	httpapi.PathID
+	filter.Audience
+	Cursor string `query:"cursor" maxLength:"32"`
+	Limit  int    `query:"limit" minimum:"1" maximum:"50"`
+}
+
+func (h *Handler) GetUserComments(ctx context.Context, in *getUserCommentsInput) (*service.FeedPage, error) {
 	// `cursor`, like every other mixed feed: useCommentFeed sends nothing else,
 	// and reading `after` here served page one on every 加载更多.
-	var req struct {
-		Cursor string `query:"cursor" validate:"omitempty,max=32"`
-		Limit  int    `query:"limit" validate:"omitempty,min=1,max=50"`
-	}
-	if err := utils.ParseQueryAndValidate(c, &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest(err.Error()))
-	}
 
-	page, err := h.service.AuthorFeed(c.Context(), userID, req.Cursor, req.Limit,
-		utils.ContentLimitForListBrowse(c), h.summaryDB())
+	page, err := h.service.AuthorFeed(ctx, in.ID, in.Cursor, in.Limit,
+		in.Limited(), h.summaryDB())
 	if err != nil {
-		return fail(c, err, onRead)
+		return nil, fail(ctx, err, onRead)
 	}
-	return response.OK(c, page)
+	return page, nil
 }
 
 func (h *Handler) summaryDB() service.PatchSummaryDB { return h.patches }
 
 // gate keeps a wall behind the same content limit the page it belongs to is
 // behind: a comment read must not be the way an NSFW game leaks.
-func (h *Handler) gate(c fiber.Ctx, patchID int) bool {
-	cl := utils.ContentLimitForListBrowse(c)
-	if cl == "" || h.galgame == nil {
+func (h *Handler) gate(ctx context.Context, patchID int, contentLimit string) bool {
+	if h.galgame == nil {
 		return true
 	}
-	briefs, err := h.galgame.GalgameBatch(c.Context(), []int{patchID}, cl)
+	briefs, err := h.galgame.GalgameBatch(ctx, []int{patchID}, contentLimit)
 	if err != nil {
 		return false
 	}
 	return len(briefs) > 0
 }
 
-func (h *Handler) resourceSurface(c fiber.Ctx) (service.Surface, *errors.AppError) {
-	resourceID, appErr := idParam(c, "resourceId")
-	if appErr != nil {
-		return service.Surface{}, appErr
-	}
-	ref, err := h.service.ResourceRef(c.Context(), resourceID)
+func (h *Handler) resourceSurface(ctx context.Context, resourceID int, contentLimit string) (service.Surface, error) {
+	ref, err := h.service.ResourceRef(ctx, resourceID)
 	if err != nil || ref.Status == 2 {
 		return service.Surface{}, errors.ErrNotFound("resource not found")
 	}
-	if !h.gate(c, ref.GalgameID) {
+	if !h.gate(ctx, ref.GalgameID, contentLimit) {
 		return service.Surface{}, errors.ErrNotFound("resource not found")
 	}
 	return service.ResourceSurface(resourceID, ref.GalgameID), nil
-}
-
-func idParam(c fiber.Ctx, name string) (int, *errors.AppError) {
-	id, err := strconv.Atoi(c.Params(name))
-	if err != nil || id <= 0 {
-		return 0, errors.ErrBadRequest("Invalid id")
-	}
-	return id, nil
-}
-
-func postIDParam(c fiber.Ctx) (int64, *errors.AppError) {
-	id, err := strconv.ParseInt(c.Params("postId"), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, errors.ErrBadRequest("Invalid comment id")
-	}
-	return id, nil
-}
-
-func clampReason(r string) string {
-	r = strings.TrimSpace(r)
-	if rs := []rune(r); len(rs) > 500 {
-		r = string(rs[:500])
-	}
-	return r
-}
-
-func deleteReason(c fiber.Ctx) string {
-	var body struct {
-		Reason string `json:"reason"`
-	}
-	_ = c.Bind().JSON(&body)
-	return clampReason(body.Reason)
 }

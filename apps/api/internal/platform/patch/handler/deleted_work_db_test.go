@@ -5,20 +5,20 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"io"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
-	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	messageRepo "kun-galgame-patch-api/internal/platform/message/repository"
+	"kun-galgame-patch-api/internal/testutil"
 
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/patch/model"
 	"kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/internal/platform/patch/service"
 	"kun-galgame-patch-api/pkg/catalogv2/catalogv2test"
-
-	"github.com/gofiber/fiber/v3"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -32,12 +32,12 @@ const (
 
 // Runs only against the launcher-provided TEST_DATABASE_DSN, migrated through
 // 051, with `go test -count=1 -p 1`.
-func deletedWorkApp(t *testing.T) *fiber.App {
+func deletedWorkApp(t *testing.T) *testutil.TestApp {
 	app, _, _ := deletedWorkFixture(t)
 	return app
 }
 
-func deletedWorkFixture(t *testing.T) (*fiber.App, *service.PatchService, *pgxpool.Pool) {
+func deletedWorkFixture(t *testing.T) (*testutil.TestApp, *service.PatchService, *pgxpool.Pool) {
 	t.Helper()
 	db := testdb.Open(t)
 	clean := func() {
@@ -72,9 +72,8 @@ func deletedWorkFixture(t *testing.T) (*fiber.App, *service.PatchService, *pgxpo
 	gal := galgameClient.NewWithKey(srv.URL, appKey)
 	svc := service.New(repository.New(db), nil, messageRepo.New(db), nil, gal, nil, nil, nil, nil)
 	h := New(svc, gal, nil, nil, nil)
-	app := fiber.New()
-	app.Get("/patch/:id", h.GetPatch)
-	app.Get("/patch/resource/:resourceId/revisions", h.GetResourceRevisions)
+	app := testutil.NewTestApp(t)
+	h.Register(app.Router)
 	return app, svc, db
 }
 
@@ -87,12 +86,9 @@ type gamePageAnswer struct {
 	} `json:"data"`
 }
 
-func getGamePage(t *testing.T, app *fiber.App, id int) gamePageAnswer {
+func getGamePage(t *testing.T, app *testutil.TestApp, id int) gamePageAnswer {
 	t.Helper()
-	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/patch/"+strconv.Itoa(id), nil))
-	if err != nil {
-		t.Fatal(err)
-	}
+	resp := app.Test(httptest.NewRequest(http.MethodGet, "/patch/"+strconv.Itoa(id), nil))
 	defer resp.Body.Close()
 	var out gamePageAnswer
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -141,11 +137,8 @@ func TestADeletedWorkTakesNoNewResourceAndShowsNoHistory(t *testing.T) {
 	var res int
 	testdb.Read(t, db, &res, `INSERT INTO patch_resource (storage, user_id, galgame_id, updated) VALUES ('user', $1, $2, now()) RETURNING id`,
 		deletedUser, stampedPage)
-	resp, err := app.Test(httptest.NewRequest(http.MethodGet,
+	resp := app.Test(httptest.NewRequest(http.MethodGet,
 		"/patch/resource/"+strconv.Itoa(res)+"/revisions?page=1&limit=10", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("revisions of a deleted work's resource: HTTP %d, want 404", resp.StatusCode)
 	}

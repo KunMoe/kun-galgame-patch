@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"kun-galgame-patch-api/internal/infrastructure/cache"
@@ -18,13 +19,13 @@ import (
 	authHandler "kun-galgame-patch-api/internal/platform/auth/handler"
 	authRepo "kun-galgame-patch-api/internal/platform/auth/repository"
 	authService "kun-galgame-patch-api/internal/platform/auth/service"
+	"kun-galgame-patch-api/internal/platform/browse"
 	chatHandler "kun-galgame-patch-api/internal/platform/chat/handler"
 	chatRepo "kun-galgame-patch-api/internal/platform/chat/repository"
 	chatService "kun-galgame-patch-api/internal/platform/chat/service"
 	commentHandler "kun-galgame-patch-api/internal/platform/comment/handler"
 	commentRepo "kun-galgame-patch-api/internal/platform/comment/repository"
 	commentService "kun-galgame-patch-api/internal/platform/comment/service"
-	"kun-galgame-patch-api/internal/platform/common"
 	"kun-galgame-patch-api/internal/platform/community/activitypush"
 	communityAnchor "kun-galgame-patch-api/internal/platform/community/anchor"
 	communityEngagement "kun-galgame-patch-api/internal/platform/community/engagement"
@@ -35,7 +36,6 @@ import (
 	docRepository "kun-galgame-patch-api/internal/platform/doc/repository"
 	docService "kun-galgame-patch-api/internal/platform/doc/service"
 	"kun-galgame-patch-api/internal/platform/envconfig"
-	"kun-galgame-patch-api/internal/platform/face"
 	faceHandler "kun-galgame-patch-api/internal/platform/face/handler"
 	faceRepo "kun-galgame-patch-api/internal/platform/face/repository"
 	faceService "kun-galgame-patch-api/internal/platform/face/service"
@@ -67,57 +67,22 @@ import (
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/communityclient"
 	"kun-galgame-patch-api/pkg/config"
-	"kun-galgame-patch-api/pkg/errors"
 	"kun-galgame-patch-api/pkg/imageclient"
 	"kun-galgame-patch-api/pkg/moemoepoint"
-	"kun-galgame-patch-api/pkg/problem"
-	"kun-galgame-patch-api/pkg/response"
 	"kun-galgame-patch-api/pkg/storeclient"
 	"kun-galgame-patch-api/pkg/trustclient"
 	"kun-galgame-patch-api/pkg/userclient"
 
-	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 )
 
 type App struct {
-	Fiber      *fiber.App
-	DB         *pgxpool.Pool
-	RDB        *redis.Client
-	UserClient *userclient.Client
-	Config     *config.Config
-
-	AuthHandler    *authHandler.AuthHandler
-	PatchHandler   *patchHandler.PatchHandler
-	CommentHandler *commentHandler.Handler
-	// CommunityHandler is the read-receipt / subscription face. It is separate
-	// from CommentHandler because it is addressed by the wall's anchor, not by
-	// a comment the reader wrote.
-	CommunityHandler *communityHandler.EngagementHandler
-	FollowingHandler *communityHandler.FollowingHandler
-	UserHandler      *userHandler.UserHandler
-	MessageHandler   *messageHandler.MessageHandler
-	AdminHandler     *adminHandler.AdminHandler
-	CommonHandler    *common.CommonHandler
-	FaceHandler      *faceHandler.Handler
-	UploadHandler    *uploadPkg.Handler
-	RepackHandler    *repack.Handler
-	ArchiveHandler   *archive.Handler
-	NormalizeHandler *normalize.Handler
-	ChatHandler      *chatHandler.ChatHandler
-	IMRelay          *im.Relay
-	DocHandler       *docHandler.DocHandler
-	TrustHandler     *trustHandler.TrustHandler
-	RatingHandler    *rating.Handler
-	LibraryHandler   *rating.LibraryHandler
-	HistoryHandler   *history.Handler
-	PermHandler      *permission.Handler
-	EnvHandler       *envconfig.Handler
-
-	CronStop func()
+	Handler http.Handler
+	stop    func()
 }
+
+// Close stops the background jobs.
+func (a *App) Close() { a.stop() }
 
 func validateConfig(cfg *config.Config) {
 	if cfg.NextMoeAPI.BaseURL != "" && cfg.NextMoeAPI.APIKey == "" {
@@ -304,9 +269,9 @@ func New(cfg *config.Config) *App {
 		slog.Warn("image service client NOT configured; image uploads fail and content images lose their dimensions — set KUN_IMAGE_SERVICE_BASE_URL + OAuth creds")
 	}
 
-	commonHdl := common.NewHandler(db, patchRepository, galgame, favorites, usrCli, artCli, commentSvc)
+	browseHdl := browse.NewHandler(db, patchRepository, galgame, favorites, usrCli, artCli, commentSvc)
 	historyStore := history.NewStore(db)
-	historyHdl := history.NewHandler(history.NewService(historyStore, galgame.V2(), galgame, patchRepository, commonHdl))
+	historyHdl := history.NewHandler(history.NewService(historyStore, galgame.V2(), galgame, patchRepository, browseHdl))
 	faceHdl := faceHandler.New(faceService.New(faceRepo.New(db, patchRepository), usrCli, imgCli, artCli, cfg.Site.BaseURL))
 	uploadHdl := uploadPkg.NewHandler(uploadSvc, imgCli, uploadPkg.NewTierStore(settingSvc))
 	repackSvc := repack.New(db, artCli, uploadSvc)
@@ -334,11 +299,6 @@ func New(cfg *config.Config) *App {
 
 	middleware.SecureCookies = cfg.Server.Mode == "prod"
 
-	app := newFiber()
-
-	app.Use(recover.New())
-	app.Use(middleware.CORS(cfg.CORS))
-
 	provisionBotUser(cfg.BotSubmit, patchSvc)
 
 	permissionSvc := permission.New(db, usrCli)
@@ -363,36 +323,27 @@ func New(cfg *config.Config) *App {
 
 	slog.Info("Application initialized")
 
+	api := domains{
+		auth: authHdl, patches: patchHdl, comments: commentHdl, walls: communityHdl, following: followingHdl,
+		users: userHdl, messages: messageHdl, admin: adminHdl, browse: browseHdl, uploads: uploadHdl,
+		archives: archive.NewHandler(db, patchRepository, artCli), chat: chatHdl, docs: docHdl, trust: trustHdl,
+		ratings: ratingHdl, libraries: libraryHdl, history: historyHdl,
+		permissions: permission.NewHandler(permissionSvc),
+		variables:   envconfig.NewHandler(envconfig.New(db, config.StoreKey()), usrCli),
+	}
+	if cfg.BotSubmit.Configured() {
+		userID := cfg.BotSubmit.UserID
+		api.bot = &botLane{
+			key:       cfg.BotSubmit.Key,
+			patches:   patchHandler.NewBot(patchSvc, userID),
+			uploads:   uploadPkg.NewBot(uploadSvc, userID),
+			repacks:   repack.NewHandler(repackSvc, userID),
+			normalize: normalize.NewHandler(normalize.New(db, artCli, uploadSvc), userID),
+		}
+	}
 	return &App{
-		Fiber:            app,
-		DB:               db,
-		RDB:              rdb,
-		UserClient:       usrCli,
-		Config:           cfg,
-		AuthHandler:      authHdl,
-		PatchHandler:     patchHdl,
-		CommentHandler:   commentHdl,
-		CommunityHandler: communityHdl,
-		FollowingHandler: followingHdl,
-		UserHandler:      userHdl,
-		MessageHandler:   messageHdl,
-		AdminHandler:     adminHdl,
-		CommonHandler:    commonHdl,
-		FaceHandler:      faceHdl,
-		UploadHandler:    uploadHdl,
-		RepackHandler:    repack.NewHandler(repackSvc),
-		ArchiveHandler:   archive.NewHandler(db, patchRepository, artCli),
-		NormalizeHandler: normalize.NewHandler(normalize.New(db, artCli, uploadSvc)),
-		ChatHandler:      chatHdl,
-		IMRelay:          im.NewRelay(cfg.Chat.BaseURL),
-		DocHandler:       docHdl,
-		TrustHandler:     trustHdl,
-		RatingHandler:    ratingHdl,
-		LibraryHandler:   libraryHdl,
-		HistoryHandler:   historyHdl,
-		PermHandler:      permission.NewHandler(permissionSvc),
-		EnvHandler:       envconfig.NewHandler(envconfig.New(db, config.StoreKey()), usrCli),
-		CronStop:         stopBackground,
+		Handler: newHandler(cfg.CORS, middleware.NewGuard(rdb, cfg.OAuth), api, faceHdl, im.NewRelay(cfg.Chat.BaseURL)),
+		stop:    stopBackground,
 	}
 }
 
@@ -441,51 +392,4 @@ func provisionBotUser(cfg config.BotSubmit, svc *patchService.PatchService) {
 		return
 	}
 	slog.Info("bot submit lane enabled", "user_id", cfg.UserID)
-}
-
-// globalErrorHandler speaks whichever error language the path belongs to.
-// Without the face branch an unrouted /v2/moyu path would answer in the site's
-// house envelope -- exactly the second error dialect the face exists to avoid.
-func globalErrorHandler(c fiber.Ctx, err error) error {
-	if prob, ok := err.(*problem.Problem); ok {
-		return problem.Write(c, prob)
-	}
-	if appErr, ok := err.(*errors.AppError); ok {
-		if face.IsPath(c.Path()) {
-			return problem.Write(c, faceProblem(appErr.HTTPStatus, appErr.Message))
-		}
-		return response.Error(c, appErr)
-	}
-	if fe, ok := err.(*fiber.Error); ok {
-		if face.IsPath(c.Path()) {
-			return problem.Write(c, faceProblem(fe.Code, fe.Message))
-		}
-		// An unrouted path or a wrong method used to fall through to the 500
-		// below: scanners and stale clients filled the log with "Unhandled
-		// error" at ERROR and read the site's answer as a server fault.
-		if fe.Code < fiber.StatusInternalServerError {
-			return response.Error(c, errors.New(fe.Code*100, fe.Message, fe.Code))
-		}
-	}
-
-	slog.Error("Unhandled error", "error", err, "method", c.Method(), "path", c.Path())
-	if face.IsPath(c.Path()) {
-		return problem.WriteCode(c, problem.CodeInternalError, "")
-	}
-	return response.Error(c, errors.ErrInternal(""))
-}
-
-func faceProblem(status int, detail string) *problem.Problem {
-	switch status {
-	case fiber.StatusNotFound:
-		return problem.New(problem.CodeNotFound, detail)
-	case fiber.StatusMethodNotAllowed:
-		return problem.New(problem.CodeMethodNotAllowed, detail)
-	case fiber.StatusBadRequest:
-		return problem.New(problem.CodeInvalidParameter, detail)
-	case fiber.StatusServiceUnavailable:
-		return problem.New(problem.CodeServiceUnavailable, detail)
-	default:
-		return problem.New(problem.CodeInternalError, detail)
-	}
 }

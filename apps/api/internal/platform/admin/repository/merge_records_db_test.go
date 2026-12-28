@@ -3,13 +3,15 @@ package repository
 import (
 	"encoding/json"
 	"fmt"
+	"testing"
+	"time"
+
 	"github.com/jackc/pgx/v5"
+
 	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"kun-galgame-patch-api/internal/platform/admin/repository/sqlcgen"
 	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
-	"testing"
-	"time"
 
 	patchMerge "kun-galgame-patch-api/internal/platform/patch/merge"
 

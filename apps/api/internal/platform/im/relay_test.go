@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-patch-api/internal/middleware"
 )
 
 // Shapes copied from infra's chat openapi (State) and its problem registry
@@ -24,7 +24,7 @@ type seenRequest struct {
 	method, path, query, auth, contentType, idempotency, body string
 }
 
-func relayApp(t *testing.T, upstream http.HandlerFunc, token string) (*fiber.App, *seenRequest) {
+func relayApp(t *testing.T, upstream http.HandlerFunc, token string) (http.Handler, *seenRequest) {
 	t.Helper()
 	seen := &seenRequest{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,18 +39,12 @@ func relayApp(t *testing.T, upstream http.HandlerFunc, token string) (*fiber.App
 	return mount(NewRelay(srv.URL+"/"), token), seen
 }
 
-func mount(r *Relay, token string) *fiber.App {
-	app := fiber.New()
-	app.Use(func(c fiber.Ctx) error {
-		if token != "" {
-			c.Locals("oauth_access_token", token)
-		}
-		return c.Next()
+func mount(r *Relay, token string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/im/{path...}", func(w http.ResponseWriter, req *http.Request) {
+		r.Forward(w, req.WithContext(middleware.WithSession(req.Context(), &middleware.SessionData{OAuthAccessToken: token})))
 	})
-	for _, m := range []string{fiber.MethodGet, fiber.MethodPost, fiber.MethodPut, fiber.MethodPatch, fiber.MethodDelete} {
-		app.Add([]string{m}, "/api/v1/im/*", r.Forward)
-	}
-	return app
+	return mux
 }
 
 type envelope struct {
@@ -59,12 +53,11 @@ type envelope struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-func do(t *testing.T, app *fiber.App, req *http.Request) (*http.Response, envelope) {
+func do(t *testing.T, app http.Handler, req *http.Request) (*http.Response, envelope) {
 	t.Helper()
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+	resp := rec.Result()
 	raw, _ := io.ReadAll(resp.Body)
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {

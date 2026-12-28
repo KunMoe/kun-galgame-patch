@@ -33,15 +33,15 @@ func TestEveryCatalogListLaneForwardsTheExclusion(t *testing.T) {
 		call func() error
 	}{
 		{"tag page", func() error {
-			_, _, err := c.TaxonomyBrowse(ctx, "/tag/_?tag_id=11", testExclusion)
+			_, err := browse(t, c, "/tag/_?tag_id=11", testExclusion)
 			return err
 		}},
 		{"series page", func() error {
-			_, _, err := c.TaxonomyBrowse(ctx, "/series/_?series_id=11", testExclusion)
+			_, err := browse(t, c, "/series/_?series_id=11", testExclusion)
 			return err
 		}},
 		{"company page walks the rollup", func() error {
-			_, _, err := c.TaxonomyBrowse(ctx, "/official/_?official_id=31", testExclusion)
+			_, err := browse(t, c, "/official/_?official_id=31", testExclusion)
 			return err
 		}},
 		{"library and search", func() error {

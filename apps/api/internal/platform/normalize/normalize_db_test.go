@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
 
 	"kun-galgame-patch-api/internal/platform/repack"
 	"kun-galgame-patch-api/internal/platform/upload"

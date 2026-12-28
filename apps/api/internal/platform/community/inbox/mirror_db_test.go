@@ -1,10 +1,11 @@
 package inbox
 
 import (
-	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
-	"kun-galgame-patch-api/internal/platform/community/inbox/sqlcgen"
 	"testing"
 	"time"
+
+	"kun-galgame-patch-api/internal/infrastructure/database/testdb"
+	"kun-galgame-patch-api/internal/platform/community/inbox/sqlcgen"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )

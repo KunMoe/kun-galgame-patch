@@ -3,8 +3,8 @@ package dto
 import "kun-galgame-patch-api/pkg/userclient"
 
 type OAuthCallbackRequest struct {
-	Code         string `json:"code" validate:"required"`
-	CodeVerifier string `json:"code_verifier" validate:"required"`
+	Code         string `json:"code" minLength:"1"`
+	CodeVerifier string `json:"code_verifier" minLength:"1"`
 }
 
 type MeResponse struct {
