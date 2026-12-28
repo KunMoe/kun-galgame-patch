@@ -314,7 +314,10 @@ func New(cfg *config.Config) *App {
 		deletions: account.NewDeletionSync(db, usrCli, adminSvc),
 	}.start()
 	pushStop := startActivityPush(cfg, db, communityCli, galgame)
+	traffic := &middleware.Traffic{}
+	trafficStop := traffic.Start()
 	stopBackground := func() {
+		trafficStop()
 		permissionStop()
 		pushStop()
 		cronStop()
@@ -342,7 +345,7 @@ func New(cfg *config.Config) *App {
 		}
 	}
 	return &App{
-		Handler: newHandler(cfg.CORS, middleware.NewGuard(rdb, cfg.OAuth), api, faceHdl, im.NewRelay(cfg.Chat.BaseURL)),
+		Handler: newHandler(cfg.CORS, middleware.NewGuard(rdb, cfg.OAuth), api, faceHdl, im.NewRelay(cfg.Chat.BaseURL), traffic),
 		stop:    stopBackground,
 	}
 }
