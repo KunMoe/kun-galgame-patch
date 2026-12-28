@@ -26,7 +26,7 @@ import (
 type SiteSearchRequest struct {
 	Keywords     string `query:"keywords" required:"true" minLength:"1" maxLength:"107"`
 	Type         string `query:"type" required:"true" enum:"galgame,resource,user"`
-	Page         int    `query:"page" required:"true" minimum:"1"`
+	Page         int    `query:"page" required:"true" minimum:"1" maximum:"1000000"`
 	Limit        int    `query:"limit" required:"true" minimum:"1" maximum:"24"`
 	Scope        string `query:"scope" enum:"model"`
 	Sort         string `query:"sort" enum:"relevance,released_desc,released_asc,updated,popularity"`
@@ -68,7 +68,7 @@ type SiteSearchKeywordsRequest struct {
 type SiteSearchEntityRequest struct {
 	Keywords string `query:"keywords" required:"true" minLength:"1" maxLength:"107"`
 	Family   string `query:"family" enum:"character,company,staff,tag,series"`
-	Page     int    `query:"page" required:"true" minimum:"1"`
+	Page     int    `query:"page" required:"true" minimum:"1" maximum:"1000000"`
 	Limit    int    `query:"limit" required:"true" minimum:"1" maximum:"24"`
 }
 

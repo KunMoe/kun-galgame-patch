@@ -76,7 +76,7 @@ type ResourceListRequest struct {
 	SortField string `query:"sort_field" required:"true" enum:"update_time,created,download,like_count"`
 	SortOrder string `query:"sort_order" required:"true" enum:"asc,desc"`
 	Model     string `query:"model" maxLength:"100"`
-	Page      int    `query:"page" required:"true" minimum:"1"`
+	Page      int    `query:"page" required:"true" minimum:"1" maximum:"1000000"`
 	Limit     int    `query:"limit" required:"true" minimum:"1" maximum:"50"`
 }
 

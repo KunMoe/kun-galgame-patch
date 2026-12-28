@@ -1,7 +1,7 @@
 package dto
 
 type AdminPaginationRequest struct {
-	Page   int    `query:"page" required:"true" minimum:"1"`
+	Page   int    `query:"page" required:"true" minimum:"1" maximum:"1000000"`
 	Limit  int    `query:"limit" required:"true" minimum:"1" maximum:"100"`
 	Search string `query:"search" maxLength:"300"`
 	Status string `query:"status" enum:"all,pending,approved"`

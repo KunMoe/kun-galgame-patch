@@ -18,7 +18,7 @@ import (
 // for the reader's address bar: the id in the query is what finds it.
 type EntryQuery struct {
 	Name  string `path:"name"`
-	Page  int    `query:"page" default:"1" minimum:"1"`
+	Page  int    `query:"page" default:"1" minimum:"1" maximum:"1000000"`
 	Limit int    `query:"limit" default:"24" minimum:"1" maximum:"50"`
 	filter.Audience
 	filter.Tags

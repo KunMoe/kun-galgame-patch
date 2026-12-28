@@ -107,7 +107,7 @@ func (h *Handler) GetOverridden(ctx context.Context, _ *struct{}) ([]OverriddenU
 }
 
 type getChangesInput struct {
-	Page   int    `query:"page" required:"true" minimum:"1"`
+	Page   int    `query:"page" required:"true" minimum:"1" maximum:"1000000"`
 	Limit  int    `query:"limit" required:"true" minimum:"1" maximum:"50"`
 	Role   string `query:"role" maxLength:"16"`
 	UserID int    `query:"user_id" minimum:"0"`
