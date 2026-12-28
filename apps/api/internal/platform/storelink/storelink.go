@@ -11,28 +11,20 @@
 package storelink
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"sync"
-	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/storelink/sqlcgen"
 	"kun-galgame-patch-api/pkg/storeclient"
-
-	"gorm.io/gorm"
 )
-
-type Link struct {
-	ProductID string `gorm:"primaryKey;size:10"`
-	ShortURL  string `gorm:"type:text;not null"`
-	CreatedAt time.Time
-}
-
-func (Link) TableName() string { return "dlsite_store_link" }
 
 const worknoPlaceholder = "{workno}"
 
 type Options struct {
-	DB     *gorm.DB
+	DB     database.Conn
 	Client *storeclient.Client
 	// LinkTemplate is the bare affiliate template (site setting
 	// dlsite_link_template), read per call. It stays the fallback for every
@@ -56,7 +48,7 @@ func read(f func() string) string {
 }
 
 type Resolver struct {
-	db           *gorm.DB
+	q            *sqlcgen.Queries
 	client       *storeclient.Client
 	tmpl         func() string
 	staticCoupon func() string
@@ -75,7 +67,7 @@ type Resolver struct {
 
 func New(opts Options) *Resolver {
 	return &Resolver{
-		db:           opts.DB,
+		q:            sqlcgen.New(opts.DB),
 		client:       opts.Client,
 		tmpl:         opts.LinkTemplate,
 		staticCoupon: opts.StaticCoupon,
@@ -132,7 +124,7 @@ func templateLink(template, workno string) string {
 // Configured reports whether short links are in play at all; the affiliate
 // template can still be on without it.
 func (r *Resolver) Configured() bool {
-	return r != nil && r.client.Configured() && r.db != nil
+	return r != nil && r.client.Configured()
 }
 
 func (r *Resolver) Count() int {
@@ -144,9 +136,9 @@ func (r *Resolver) Count() int {
 	return len(r.links)
 }
 
-func (r *Resolver) load() {
-	var rows []Link
-	if err := r.db.Find(&rows).Error; err != nil {
+func (r *Resolver) load(ctx context.Context) {
+	rows, err := r.q.ListLinks(ctx)
+	if err != nil {
 		slog.Error("载入 dlsite 短链缓存失败, 本次启动全部回落联盟直链", "error", err)
 		return
 	}
