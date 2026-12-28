@@ -14,7 +14,6 @@ import (
 	"kun-galgame-patch-api/pkg/upstream"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/gofiber/fiber/v3"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -56,7 +55,7 @@ func (f *tokenFake) serve(t *testing.T) *httptest.Server {
 }
 
 type sessionRig struct {
-	app *fiber.App
+	app http.Handler
 	rdb *redis.Client
 	mr  *miniredis.Miniredis
 	cfg config.OAuthConfig
@@ -72,12 +71,20 @@ func newSessionRig(t *testing.T, fake *tokenFake) *sessionRig {
 	} else {
 		cfg.ServerURL = "http://127.0.0.1:1"
 	}
-	app := fiber.New()
-	ok := func(c fiber.Ctx) error {
-		return c.JSON(response.Response{Code: 0, Data: GetUserID(c)})
+	guard := NewGuard(rdb, cfg)
+	serve := func(required bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			ctx, refusal := guard.signIn(w, r, required)
+			if refusal != nil {
+				response.Write(w, refusal)
+				return
+			}
+			_ = response.Encode(w, response.OK(GetUserID(ctx)))
+		}
 	}
-	app.Get("/auth", Auth(rdb, cfg), ok)
-	app.Get("/optional", OptionalAuth(rdb, cfg), ok)
+	app := http.NewServeMux()
+	app.HandleFunc("/auth", serve(true))
+	app.HandleFunc("/optional", serve(false))
 	return &sessionRig{app: app, rdb: rdb, mr: mr, cfg: cfg}
 }
 
@@ -94,15 +101,14 @@ func (r *sessionRig) putSession(t *testing.T, id string, expiresAt int64) {
 	}
 }
 
-func (r *sessionRig) get(t *testing.T, path, id string) (int, response.Response, *http.Response) {
+func (r *sessionRig) get(t *testing.T, path, id string) (int, response.Envelope[any], *http.Response) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: id})
-	resp, err := r.app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var body response.Response
+	rec := httptest.NewRecorder()
+	r.app.ServeHTTP(rec, req)
+	resp := rec.Result()
+	var body response.Envelope[any]
 	_ = json.NewDecoder(resp.Body).Decode(&body)
 	return resp.StatusCode, body, resp
 }
@@ -377,8 +383,20 @@ func TestTokenEndpointErrorKinds(t *testing.T) {
 	}
 }
 
-// The rig runs fiber with Immutable off, so this pins the clone in liveSession
-// and not only the production config.
+func TestAReaderWhoLeavesMidRefreshKeepsTheRotatedToken(t *testing.T) {
+	ctx, leave := context.WithCancel(t.Context())
+	rig := newSessionRig(t, &tokenFake{status: http.StatusOK, body: tokenOK, hook: leave})
+	rig.putSession(t, "s1", expired())
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "s1"})
+	rig.app.ServeHTTP(httptest.NewRecorder(), req)
+
+	if s := rig.session(t, "s1"); s == nil || s.OAuthRefreshToken != "new-refresh" {
+		t.Fatalf("session = %+v; OAuth has already spent the old refresh token", s)
+	}
+}
+
 func TestBackgroundRefreshWritesItsOwnSession(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	fake := &tokenFake{status: http.StatusOK, body: tokenOK, hook: func() { close(entered); <-release }}
