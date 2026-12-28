@@ -7,10 +7,6 @@ type AdminPaginationRequest struct {
 	Status string `query:"status" enum:"all,pending,approved"`
 }
 
-type AdminUpdateCommentRequest struct {
-	Content string `json:"content" minLength:"1" maxLength:"10007"`
-}
-
 type AdminUpdateResourceRequest struct {
 	Note string `json:"note" required:"false" maxLength:"10007"`
 }

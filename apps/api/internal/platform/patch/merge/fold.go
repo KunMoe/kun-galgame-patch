@@ -1,7 +1,5 @@
-// Package merge folds one patch page into another. Two callers need exactly
-// these semantics: cmd/align-patch-ids, which folded the pages that turned out
-// to name one work during the 037 renumber, and the catalog merge cron, which
-// folds a page whose work catalog has since merged away.
+// Package merge folds one patch page into another, for the catalog merge cron:
+// a page whose work catalog has merged away moves onto the page of the survivor.
 package merge
 
 import (

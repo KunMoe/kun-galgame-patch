@@ -41,7 +41,7 @@ type JSONArray = jsonb.Strings
 // other page id IS a catalog work id (migration 037). A page is parked here
 // because leaving it on a small integer means catalog eventually mints a work
 // with that number and the two collide in silence. The 27 the renumber parked
-// were all settled onto real works by cmd/settle-local-pages.
+// have all been settled onto real works.
 const LocalOnlyIDBase = 1_500_000_000
 
 func IsLocalOnly(patchID int) bool { return patchID >= LocalOnlyIDBase }
@@ -64,11 +64,6 @@ type Patch struct {
 
 	// Catalog's display verdict for this work, mirrored by the changes cron
 	// (migration 032). NULL means not yet mirrored, and NULL PASSES the gate.
-	//
-	// Read-only (`->`): a writable field here would let any Save of a Patch
-	// built without loading this column blank a mirrored verdict back to NULL.
-	// The flag also binds db.Model(&Patch{}).UpdateColumn, which drops the
-	// assignment and runs nothing, so the cron writes it with raw SQL.
 	ContentLimit *string `json:"-"`
 
 	// Stamped by the same cron while catalog has the work deleted (051), and
@@ -173,70 +168,6 @@ type PatchResource struct {
 	IsFavorite bool `json:"is_favorite"`
 
 	AwaitingPassword bool `json:"awaiting_password"`
-}
-
-type PatchComment struct {
-	ID         int       `json:"id"`
-	Content    string    `json:"content"`
-	Edit       string    `json:"edit"`
-	LikeCount  int       `json:"like_count"`
-	Status     int       `json:"status"`
-	ParentID   *int      `json:"parent_id"`
-	ResourceID *int      `json:"resource_id,omitempty"`
-	UserID     int       `json:"user_id"`
-	GalgameID  int       `json:"galgame_id"`
-	Created    time.Time `json:"created"`
-	Updated    time.Time `json:"updated"`
-
-	User    *PatchUser     `json:"user,omitempty"`
-	Replies []PatchComment `json:"reply"`
-
-	IsLiked bool `json:"is_liked"`
-
-	ContentHTML string `json:"content_html"`
-
-	Patch *PatchSummary `json:"patch,omitempty"`
-}
-
-type PatchLink struct {
-	ID        int       `json:"id"`
-	GalgameID int       `json:"galgame_id"`
-	Name      string    `json:"name"`
-	URL       string    `json:"url"`
-	Created   time.Time `json:"created"`
-	Updated   time.Time `json:"updated"`
-}
-
-type UserPatchContributeRelation struct {
-	ID        int       `json:"id"`
-	UserID    int       `json:"user_id"`
-	GalgameID int       `json:"galgame_id"`
-	Created   time.Time `json:"created"`
-	Updated   time.Time `json:"updated"`
-}
-
-type UserPatchCommentLikeRelation struct {
-	ID        int       `json:"id"`
-	UserID    int       `json:"user_id"`
-	CommentID int       `json:"comment_id"`
-	Created   time.Time `json:"created"`
-	Updated   time.Time `json:"updated"`
-}
-
-type UserPatchResourceLikeRelation struct {
-	ID         int       `json:"id"`
-	UserID     int       `json:"user_id"`
-	ResourceID int       `json:"resource_id"`
-	Created    time.Time `json:"created"`
-	Updated    time.Time `json:"updated"`
-}
-
-type UserPatchResourceFavoriteRelation struct {
-	ID         int       `json:"id"`
-	UserID     int       `json:"user_id"`
-	ResourceID int       `json:"resource_id"`
-	Created    time.Time `json:"created"`
-	Updated    time.Time `json:"updated"`
 }
 
 type PatchResourceFileHistory struct {
