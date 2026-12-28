@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	"kun-galgame-patch-api/internal/platform/patch/model"
+	"kun-galgame-patch-api/internal/platform/repack/sqlcgen"
 	"kun-galgame-patch-api/pkg/artifactclient"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var (
@@ -25,13 +28,13 @@ type uploadOwners interface {
 }
 
 type Service struct {
-	db     *gorm.DB
+	pool   *pgxpool.Pool
 	art    *artifactclient.Client
 	owners uploadOwners
 }
 
-func New(db *gorm.DB, art *artifactclient.Client, owners uploadOwners) *Service {
-	return &Service{db: db, art: art, owners: owners}
+func New(pool *pgxpool.Pool, art *artifactclient.Client, owners uploadOwners) *Service {
+	return &Service{pool: pool, art: art, owners: owners}
 }
 
 type AttachRequest struct {
@@ -68,77 +71,58 @@ func (s *Service) Attach(ctx context.Context, resourceID, botUserID int, req Att
 		return nil, unusable(fmt.Sprintf("bytes is %d, the stored file is %d", req.Bytes, meta.FileSize))
 	}
 
-	var out model.PatchResourceRepack
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// FOR SHARE holds off a concurrent file replace until this commits;
-		// that replace then drops the repack through 047's trigger.
-		var res struct {
-			Status       int
-			ArtifactUUID string
-		}
-		found := tx.Raw(`SELECT status, artifact_uuid FROM patch_resource WHERE id = ? FOR SHARE`, resourceID).Scan(&res)
-		if found.Error != nil {
-			return found.Error
-		}
-		if found.RowsAffected == 0 || res.Status != 0 || res.ArtifactUUID == "" {
-			return ErrResourceNotFound
-		}
-		if res.ArtifactUUID != req.SourceArtifactUUID {
-			return ErrSourceChanged
-		}
-		var normalized bool
-		if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM patch_resource_normalize WHERE artifact_uuid = ?)`,
-			res.ArtifactUUID).Scan(&normalized).Error; err != nil {
+	var row sqlcgen.PatchResourceRepack
+	err = database.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		file, err := q.ShareResourceFile(ctx, resourceID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if normalized {
+		if err != nil || file.Status != 0 || file.ArtifactUUID == "" {
+			return ErrResourceNotFound
+		}
+		if file.ArtifactUUID != req.SourceArtifactUUID {
+			return ErrSourceChanged
+		}
+		if normalized, err := q.IsForgeZip(ctx, file.ArtifactUUID); err != nil {
+			return err
+		} else if normalized {
 			return unusable("the resource's file is already a forge zip; use it as the layer")
 		}
 
-		var holder struct{ ResourceID int }
-		if err := tx.Raw(`SELECT resource_id FROM patch_resource_repack WHERE artifact_uuid = ?`, req.ArtifactUUID).
-			Scan(&holder).Error; err != nil {
+		row, err = q.GetRepackByArtifact(ctx, req.ArtifactUUID)
+		switch {
+		case err == nil && row.ResourceID == resourceID:
+			return nil
+		case err == nil:
+			return unusable(fmt.Sprintf("already the repack of resource %d", row.ResourceID))
+		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
-		if holder.ResourceID == resourceID {
-			return tx.Where("resource_id = ?", resourceID).First(&out).Error
-		}
-		if holder.ResourceID != 0 {
-			return unusable(fmt.Sprintf("already the repack of resource %d", holder.ResourceID))
-		}
-		var taken bool
-		if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM patch_resource WHERE artifact_uuid = ?)
-			OR EXISTS (SELECT 1 FROM patch_resource_repack_purge WHERE artifact_uuid = ?)`,
-			req.ArtifactUUID, req.ArtifactUUID).Scan(&taken).Error; err != nil {
+		if taken, err := q.IsArtifactTaken(ctx, req.ArtifactUUID); err != nil {
 			return err
-		}
-		if taken {
+		} else if taken {
 			return unusable("it is a resource's file, or a repack being deleted")
 		}
 
-		return tx.Raw(`INSERT INTO patch_resource_repack
-				(resource_id, artifact_uuid, source_artifact_uuid, blake3, bytes, file_count, source_blake3)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (resource_id) DO UPDATE SET
-				artifact_uuid = EXCLUDED.artifact_uuid,
-				source_artifact_uuid = EXCLUDED.source_artifact_uuid,
-				blake3 = EXCLUDED.blake3,
-				bytes = EXCLUDED.bytes,
-				file_count = EXCLUDED.file_count,
-				source_blake3 = EXCLUDED.source_blake3,
-				created_at = now()
-			RETURNING *`,
-			resourceID, req.ArtifactUUID, req.SourceArtifactUUID, req.Blake3, req.Bytes, req.FileCount, req.SourceBlake3,
-		).Scan(&out).Error
+		row, err = q.PutRepack(ctx, sqlcgen.PutRepackParams{
+			ResourceID: resourceID, ArtifactUUID: req.ArtifactUUID, SourceArtifactUUID: req.SourceArtifactUUID,
+			Blake3: req.Blake3, Bytes: req.Bytes, FileCount: req.FileCount, SourceBlake3: req.SourceBlake3,
+		})
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return &model.PatchResourceRepack{
+		ResourceID: row.ResourceID, ArtifactUUID: row.ArtifactUUID, SourceArtifactUUID: row.SourceArtifactUUID,
+		Blake3: row.Blake3, Bytes: row.Bytes, FileCount: row.FileCount, SourceBlake3: row.SourceBlake3,
+		CreatedAt: row.CreatedAt,
+	}, nil
 }
 
 // Withdraw drops the repack; 047's trigger queues its artifact for deletion.
 func (s *Service) Withdraw(ctx context.Context, resourceID int) (bool, error) {
-	res := s.db.WithContext(ctx).Exec(`DELETE FROM patch_resource_repack WHERE resource_id = ?`, resourceID)
-	return res.RowsAffected > 0, res.Error
+	n, err := sqlcgen.New(s.pool).DeleteRepack(ctx, resourceID)
+	return n > 0, err
 }

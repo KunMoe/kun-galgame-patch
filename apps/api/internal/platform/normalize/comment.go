@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
+	"kun-galgame-patch-api/internal/platform/normalize/sqlcgen"
 	"kun-galgame-patch-api/pkg/artifactclient"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
 )
 
 type CommentSource struct {
@@ -23,17 +25,8 @@ type CommentSource struct {
 // service no longer holds is skipped, so the page can be shorter than next
 // implies.
 func (s *Service) CommentSources(ctx context.Context, limit int, after string) ([]CommentSource, string, error) {
-	var rows []struct {
-		ResourceID         int
-		SourceArtifactUUID string
-	}
-	if err := s.db.WithContext(ctx).Raw(`SELECT n.resource_id, n.source_artifact_uuid
-		FROM patch_resource_normalize n
-		WHERE n.state IN ('done', 'failed') AND n.source_comment IS NULL AND n.source_artifact_uuid > ?
-			AND (EXISTS (SELECT 1 FROM patch_resource r WHERE r.artifact_uuid = n.source_artifact_uuid)
-				OR EXISTS (SELECT 1 FROM patch_resource_repack_purge q WHERE q.artifact_uuid = n.source_artifact_uuid))
-		ORDER BY n.source_artifact_uuid
-		LIMIT ?`, after, limit).Scan(&rows).Error; err != nil {
+	rows, err := s.q.ListUnreadComments(ctx, sqlcgen.ListUnreadCommentsParams{After: after, PageLimit: limit})
+	if err != nil {
 		return nil, "", err
 	}
 	out := make([]CommentSource, 0, len(rows))
@@ -75,25 +68,23 @@ type CommentRequest struct {
 // RecordComment stores what the forge read from a job's source, and shows it on
 // the resource while the resource's file is still that source or its product.
 func (s *Service) RecordComment(ctx context.Context, resourceID int, req CommentRequest) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var job struct {
-			State        string
-			ArtifactUUID string
-		}
-		res := tx.Raw(`UPDATE patch_resource_normalize SET source_comment = ?, updated_at = now()
-			WHERE source_artifact_uuid = ? AND resource_id = ?
-			RETURNING state, artifact_uuid`, req.ArchiveComment, req.SourceArtifactUUID, resourceID).Scan(&job)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
+	return database.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		job, err := q.SetSourceComment(ctx, sqlcgen.SetSourceCommentParams{
+			SourceArtifactUUID: req.SourceArtifactUUID, ResourceID: resourceID, SourceComment: &req.ArchiveComment,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoJob
+		}
+		if err != nil {
+			return err
 		}
 		file := req.SourceArtifactUUID
 		if job.State == "done" {
 			file = job.ArtifactUUID
 		}
-		return tx.Exec(`UPDATE patch_resource SET archive_comment = ? WHERE id = ? AND artifact_uuid = ?`,
-			req.ArchiveComment, resourceID, file).Error
+		return q.SetArchiveComment(ctx, sqlcgen.SetArchiveCommentParams{
+			ID: resourceID, ArtifactUUID: file, ArchiveComment: req.ArchiveComment,
+		})
 	})
 }
