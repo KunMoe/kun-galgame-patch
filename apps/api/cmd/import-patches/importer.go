@@ -11,13 +11,15 @@ import (
 	"strings"
 	"time"
 
+	"kun-galgame-patch-api/internal/infrastructure/database"
 	galgameClient "kun-galgame-patch-api/internal/platform/galgame/client"
 	"kun-galgame-patch-api/internal/platform/patch/model"
 	patchRepo "kun-galgame-patch-api/internal/platform/patch/repository"
 	"kun-galgame-patch-api/pkg/artifactclient"
 	"kun-galgame-patch-api/pkg/utils"
 
-	"gorm.io/gorm"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type status string
@@ -38,7 +40,7 @@ type fileResult struct {
 }
 
 type Importer struct {
-	db      *gorm.DB
+	db      *pgxpool.Pool
 	repo    *patchRepo.PatchRepository
 	galgame *galgameClient.Client
 	art     *artifactclient.Client
@@ -67,12 +69,10 @@ func (imp *Importer) processFile(ctx context.Context, path string) fileResult {
 	}
 
 	sanitized := sanitizeFileName(p.FileName)
-	dup, err := imp.resourceExists(galgameID, sanitized)
-	if err != nil {
-		return fileResult{name, statusFailed, "dedup: " + err.Error()}
-	}
-	if dup {
+	if _, err := imp.findResource(ctx, galgameID, sanitized); err == nil {
 		return fileResult{name, statusSkipped, "already imported"}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return fileResult{name, statusFailed, "dedup: " + err.Error()}
 	}
 
 	fi, err := os.Stat(path)
@@ -96,17 +96,17 @@ func (imp *Importer) processFile(ctx context.Context, path string) fileResult {
 		return fileResult{name, statusFailed, "upload: " + err.Error()}
 	}
 
-	if err := imp.createResource(galgameID, p, sanitized, uuid, size); err != nil {
+	if err := imp.createResource(ctx, galgameID, p, sanitized, uuid, size); err != nil {
 		return fileResult{name, statusFailed, "db: " + err.Error()}
 	}
 	return fileResult{name, statusOK, fmt.Sprintf("galgame %d, %s, %s", galgameID, formatSize(size), uuid)}
 }
 
 func (imp *Importer) ensurePatch(ctx context.Context, galgameID int, vndbID string) error {
-	if existing, err := imp.repo.GetPatchDetail(galgameID); err == nil && existing != nil && existing.ID != 0 {
-		_ = imp.repo.EnsureContributor(imp.userID, galgameID)
+	if _, err := imp.repo.GetPatch(ctx, galgameID); err == nil {
+		_ = imp.repo.EnsureContributor(ctx, imp.userID, galgameID)
 		return nil
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("get patch: %w", err)
 	}
 
@@ -115,19 +115,9 @@ func (imp *Importer) ensurePatch(ctx context.Context, galgameID int, vndbID stri
 		releaseDate = utils.ParseGalgameReleaseDate(*env.Galgame.ReleaseDate)
 	}
 
-	err := imp.db.Transaction(func(tx *gorm.DB) error {
-		p := &model.Patch{ID: galgameID, VndbID: vndbID, UserID: imp.userID, ReleaseDate: releaseDate}
-		if e := tx.Create(p).Error; e != nil {
-			return e
-		}
-		if e := tx.Create(&model.UserPatchContributeRelation{UserID: imp.userID, GalgameID: galgameID}).Error; e != nil {
-			return e
-		}
-		return tx.Model(&model.Patch{}).Where("id = ?", galgameID).
-			UpdateColumn("contribute_count", gorm.Expr("contribute_count + 1")).Error
-	})
+	err := imp.repo.CreatePatch(ctx, &model.Patch{ID: galgameID, VndbID: vndbID, UserID: imp.userID, ReleaseDate: releaseDate})
 	if err != nil {
-		if ex, e := imp.repo.GetPatchDetail(galgameID); e == nil && ex != nil && ex.ID != 0 {
+		if _, e := imp.repo.GetPatch(ctx, galgameID); e == nil {
 			return nil
 		}
 		return fmt.Errorf("create patch: %w", err)
@@ -135,16 +125,18 @@ func (imp *Importer) ensurePatch(ctx context.Context, galgameID int, vndbID stri
 	return nil
 }
 
-func (imp *Importer) resourceExists(galgameID int, sanitized string) (bool, error) {
-	var count int64
-	err := imp.db.Model(&model.PatchResource{}).
-		Where("galgame_id = ? AND user_id = ? AND (name = ? OR strpos(note, ?) > 0)",
-			galgameID, imp.userID, sanitized, sanitized).
-		Count(&count).Error
-	return count > 0, err
+// findResource answers pgx.ErrNoRows for a file this account has not imported.
+func (imp *Importer) findResource(ctx context.Context, galgameID int, sanitized string) (*model.PatchResource, error) {
+	id, err := database.Value[int](ctx, imp.db, `SELECT id FROM patch_resource
+		WHERE galgame_id = $1 AND user_id = $2 AND (name = $3 OR strpos(note, $3) > 0) ORDER BY id LIMIT 1`,
+		galgameID, imp.userID, sanitized)
+	if err != nil {
+		return nil, err
+	}
+	return imp.repo.GetResource(ctx, id)
 }
 
-func (imp *Importer) createResource(galgameID int, p *parsedPatch, sanitized, uuid string, size int64) error {
+func (imp *Importer) createResource(ctx context.Context, galgameID int, p *parsedPatch, sanitized, uuid string, size int64) error {
 	res := &model.PatchResource{
 		GalgameID:             galgameID,
 		Storage:               "s3",
@@ -158,21 +150,20 @@ func (imp *Importer) createResource(galgameID int, p *parsedPatch, sanitized, uu
 		Platform:              model.JSONArray{p.Platform},
 		UserID:                imp.userID,
 	}
-	if err := imp.repo.CreateResource(res); err != nil {
+	if err := imp.repo.CreateResource(ctx, res); err != nil {
 		return err
 	}
 
-	if err := imp.repo.UpdateCount(galgameID, "resource_count", 1); err != nil {
+	if err := imp.repo.AddResourceCount(ctx, galgameID, 1); err != nil {
 		slog.Warn("resource_count bump failed", "galgame", galgameID, "err", err)
 	}
-	if err := imp.repo.RecalculatePatchAggregates(galgameID); err != nil {
+	if err := imp.repo.RecalculatePatchAggregates(ctx, galgameID); err != nil {
 		slog.Warn("recalc aggregates failed", "galgame", galgameID, "err", err)
 	}
-	if err := imp.db.Model(&model.Patch{}).Where("id = ?", galgameID).
-		Update("resource_update_time", time.Now()).Error; err != nil {
+	if err := imp.repo.TouchResourceUpdateTime(ctx, galgameID); err != nil {
 		slog.Warn("resource_update_time bump failed", "galgame", galgameID, "err", err)
 	}
-	if err := imp.repo.EnsureContributor(imp.userID, galgameID); err != nil {
+	if err := imp.repo.EnsureContributor(ctx, imp.userID, galgameID); err != nil {
 		slog.Warn("ensure contributor failed", "galgame", galgameID, "err", err)
 	}
 	return nil
@@ -197,10 +188,8 @@ func (imp *Importer) processDelete(ctx context.Context, rawLine string) fileResu
 	}
 
 	sanitized := sanitizeFileName(name)
-	var res model.PatchResource
-	err = imp.db.Where("galgame_id = ? AND user_id = ? AND (name = ? OR strpos(note, ?) > 0)",
-		galgameID, imp.userID, sanitized, sanitized).First(&res).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	res, err := imp.findResource(ctx, galgameID, sanitized)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return fileResult{name, statusSkipped, "not present (already gone)"}
 	}
 	if err != nil {
@@ -216,13 +205,13 @@ func (imp *Importer) processDelete(ctx context.Context, rawLine string) fileResu
 			slog.Warn("artifact delete failed (continuing with DB delete)", "uuid", res.ArtifactUUID, "err", e)
 		}
 	}
-	if e := imp.db.Delete(&model.PatchResource{}, res.ID).Error; e != nil {
+	if e := imp.repo.DeleteResource(ctx, res.ID); e != nil {
 		return fileResult{name, statusFailed, "delete row: " + e.Error()}
 	}
-	if e := imp.repo.UpdateCount(galgameID, "resource_count", -1); e != nil {
+	if e := imp.repo.AddResourceCount(ctx, galgameID, -1); e != nil {
 		slog.Warn("resource_count decrement failed", "galgame", galgameID, "err", e)
 	}
-	if e := imp.repo.RecalculatePatchAggregates(galgameID); e != nil {
+	if e := imp.repo.RecalculatePatchAggregates(ctx, galgameID); e != nil {
 		slog.Warn("recalc aggregates failed", "galgame", galgameID, "err", e)
 	}
 	return fileResult{name, statusOK, fmt.Sprintf("deleted resource %d (galgame %d)", res.ID, galgameID)}
