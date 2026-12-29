@@ -8,6 +8,7 @@ import (
 	stderrors "errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -79,6 +80,8 @@ func refusal(ctx context.Context, status int, msg string, errs ...error) *errors
 	switch {
 	case status == 0:
 		return &errors.AppError{}
+	case status >= http.StatusInternalServerError && slices.ContainsFunc(errs, database.IsNotText):
+		status, msg, errs = http.StatusBadRequest, "the text holds a character that cannot be stored", nil
 	case status >= http.StatusInternalServerError:
 		req := reqinfo.From(ctx)
 		slog.Error("Unhandled error", "error", stderrors.Join(errs...), "detail", msg, "method", req.Method, "path", req.Path)
