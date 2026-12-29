@@ -35,16 +35,26 @@ type userRank struct {
 
 // rankUsers takes orderBy as written. With ids it fills in those rows instead,
 // for an order SQL cannot see.
+//
+// The counts are grouped once. As a subquery beside each user they were counted
+// for every account before the first sixty could be picked: 2.6 seconds, the
+// median in production on 2026-12-29.
 func rankUsers(ctx context.Context, db database.Conn, orderBy string, ids []int, limit int) ([]userRank, error) {
 	var w database.Where
-	if ids != nil {
-		w.And(`u.id = ANY(?::int[])`, ids)
+	only := func(column string) string {
+		if ids == nil {
+			return ""
+		}
+		return w.Bind(` AND `+column+` = ANY(?::int[])`, ids)
 	}
-	sql := `SELECT u.id, u.moemoepoint,
-		(SELECT count(*) FROM patch p WHERE p.user_id = u.id AND p.catalog_deleted_at IS NULL) AS patch_count,
-		(SELECT count(*) FROM patch_resource r WHERE r.user_id = u.id AND NOT EXISTS (
-			SELECT 1 FROM patch d WHERE d.id = r.galgame_id AND d.catalog_deleted_at IS NOT NULL)) AS resource_count
-		FROM "user" u` + w.SQL() + ` ORDER BY ` + orderBy + w.Bind(` LIMIT ?`, limit)
+	sql := `SELECT u.id, u.moemoepoint, coalesce(p.n, 0) AS patch_count, coalesce(r.n, 0) AS resource_count
+		FROM "user" u
+		LEFT JOIN (SELECT user_id, count(*) AS n FROM patch
+			WHERE catalog_deleted_at IS NULL` + only(`user_id`) + ` GROUP BY user_id) p ON p.user_id = u.id
+		LEFT JOIN (SELECT user_id, count(*) AS n FROM patch_resource
+			WHERE NOT EXISTS (SELECT 1 FROM patch d WHERE d.id = galgame_id AND d.catalog_deleted_at IS NOT NULL)` + only(`user_id`) + `
+			GROUP BY user_id) r ON r.user_id = u.id
+		WHERE true` + only(`u.id`) + ` ORDER BY ` + orderBy + w.Bind(` LIMIT ?`, limit)
 	return database.Rows[userRank](ctx, db, sql, w.Args()...)
 }
 

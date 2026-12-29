@@ -44,9 +44,10 @@ func (queryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Trac
 }
 
 // expected names the errors that are an answer rather than a fault: the reader
-// went away, or a unique key refused a row and the caller turns it into 409.
+// went away, a unique key refused a row and the caller turns it into 409, or
+// what they sent is not text and is refused as bad input.
 func expected(err error) bool {
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || IsNotText(err) {
 		return true
 	}
 	var pgErr *pgconn.PgError

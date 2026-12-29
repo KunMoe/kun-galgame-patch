@@ -56,6 +56,14 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation
 }
 
+// IsNotText reports that the database was given bytes no text holds, such as a
+// NUL: what was asked is at fault, not the database.
+func IsNotText(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) &&
+		(pgErr.Code == pgerrcode.CharacterNotInRepertoire || pgErr.Code == pgerrcode.UntranslatableCharacter)
+}
+
 // IsFault reports an error that came out of using the database rather than from
 // what was asked of it.
 func IsFault(err error) bool {

@@ -220,7 +220,7 @@ func (c *Client) Search(ctx context.Context, q string, limit int) ([]*Brief, err
 	var data struct {
 		Users []Brief `json:"users"`
 	}
-	if err := c.do(req, "users/search", clientKind, &data); err != nil {
+	if err := c.do(req, "users/search", searchKind, &data); err != nil {
 		return nil, err
 	}
 	out := make([]*Brief, len(data.Users))
@@ -286,6 +286,15 @@ func clientKind(status, _ int) upstream.Kind {
 	default:
 		return upstream.Internal
 	}
+}
+
+// The search does carry what the reader typed, and OAuth refuses a name that is
+// not text.
+func searchKind(status, code int) upstream.Kind {
+	if status == http.StatusBadRequest {
+		return upstream.Rejected
+	}
+	return clientKind(status, code)
 }
 
 func (c *Client) do(req *http.Request, op string, kind func(status, code int) upstream.Kind, out any) error {

@@ -181,3 +181,17 @@ func TestRefusedShowsOnlyWhatTheServiceWorded(t *testing.T) {
 		}
 	}
 }
+
+func TestTextTheDatabaseRefusesIsTheCallersFault(t *testing.T) {
+	ta := testutil.NewTestApp(t)
+	for path, code := range map[string]string{"/nul": "22021", "/jsonb-nul": "22P05", "/too-long": "22001"} {
+		httpapi.Get(ta.Router, path, "", func(context.Context, *struct{}) (httpapi.Message, error) {
+			return "", fmt.Errorf("search: %w", &pgconn.PgError{Code: code})
+		})
+	}
+	for path, want := range map[string]int{"/nul": http.StatusBadRequest, "/jsonb-nul": http.StatusBadRequest, "/too-long": http.StatusInternalServerError} {
+		if got := ta.Test(httptest.NewRequest(http.MethodGet, path, nil)).StatusCode; got != want {
+			t.Errorf("%s answered %d, want %d", path, got, want)
+		}
+	}
+}
