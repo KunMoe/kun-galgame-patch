@@ -124,6 +124,7 @@ export const useResourceSeo = (
       description: description.value,
       ogType: 'article',
       ...(cover && { ogImage: cover }),
+      ogCard: { kind: 'resource', id: r.id },
       ...(r.user?.id && {
         articleAuthor: [`${kunMoyuMoe.domain.main}/user/${r.user.id}/resource`]
       }),

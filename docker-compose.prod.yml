@@ -15,7 +15,7 @@
 # line here is inert.
 #
 # Set in moyu's Dokploy Environment:
-#   POSTGRES_PASSWORD  KUN_CONFIG_KEK
+#   POSTGRES_PASSWORD  KUN_CONFIG_KEK  NUXT_OG_SITE_KEY (optional, share cards)
 # POSTGRES_PASSWORD = infra POSTGRES_PASSWORD. KUN_CONFIG_KEK opens the config
 # store (`openssl rand -base64 32`, set once, never rotated in place): every
 # API secret lives there, sealed in the kungalgame_patch database, edited at
@@ -121,6 +121,9 @@ services:
   web:
     image: ghcr.io/kunmoe/moyu-web:latest
     pull_policy: always
+    environment:
+      # Share cards from og.nextmoe.dev; empty = covers stay the og:image.
+      NUXT_OG_SITE_KEY: ${NUXT_OG_SITE_KEY:-}
     expose: ["3000"]
     depends_on:
       moyu-api: { condition: service_healthy }

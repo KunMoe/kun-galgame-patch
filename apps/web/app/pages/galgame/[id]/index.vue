@@ -108,13 +108,7 @@ const releaseDate = computed(
 const isOnSite = computed(() => patch.value?.is_on_forum !== false)
 const hasResources = computed(() => (patch.value?.count?.resource ?? 0) > 0)
 
-const isR18Patch = patch.value?.type?.includes('r18') ?? false
-if (
-  patch.value &&
-  patch.value.content_limit === 'sfw' &&
-  !isR18Patch &&
-  patch.value.indexed
-) {
+if (patch.value && isShareableWork(patch.value) && patch.value.indexed) {
   const p = patch.value
   const base = displayName.value || `补丁 ${galgameId.value}`
   const cover = resolveBannerUrl(p) || undefined
@@ -145,6 +139,7 @@ if (
       description,
       ogType: 'article',
       ...(cover && { ogImage: cover }),
+      ogCard: { kind: 'galgame', id: galgameId.value },
       articlePublishedTime: new Date(p.created).toISOString(),
       articleModifiedTime: new Date(p.resource_update_time).toISOString()
     },

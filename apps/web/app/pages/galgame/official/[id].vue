@@ -76,7 +76,8 @@ const totalPage = computed(() => Math.max(1, Math.ceil(total.value / limit)))
 if (official.value) {
   useKunSeoMeta({
     title: `会社 · ${official.value.name}`,
-    description: `${official.value.name}（${official.value.galgame_count ?? '0'} 个 Galgame）的汉化补丁、中文补丁资源下载合集`
+    description: `${official.value.name}（${official.value.galgame_count ?? '0'} 个 Galgame）的汉化补丁、中文补丁资源下载合集`,
+    ogCard: { kind: 'official', id: officialID.value }
   })
 } else {
   useKunDisableSeo('会社详情')

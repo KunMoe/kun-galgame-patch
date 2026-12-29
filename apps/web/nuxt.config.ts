@@ -157,13 +157,15 @@ export default defineNuxtConfig({
 
   // Every key is overridden at runtime by its canonical env name — nuxt dev
   // reads them from apps/web/.env, the container from its environment:
-  // NUXT_API_BASE_SSR, NUXT_STICKER_BASE_URL, NUXT_PUBLIC_API_BASE,
+  // NUXT_API_BASE_SSR, NUXT_STICKER_BASE_URL, NUXT_OG_SITE_KEY,
+  // NUXT_OG_BASE_URL, NUXT_PUBLIC_API_BASE,
   // NUXT_PUBLIC_OAUTH_SERVER_URL, NUXT_PUBLIC_OAUTH_WEB_URL,
   // NUXT_PUBLIC_OAUTH_CLIENT_ID, NUXT_PUBLIC_OAUTH_REDIRECT_URI,
   // NUXT_PUBLIC_IMAGE_BED, NUXT_PUBLIC_EDITOR_URL, NUXT_PUBLIC_CHAT_ENABLED,
   // NUXT_PUBLIC_UMAMI_HOST / _ID / _AIFY_URL. The defaults below are the dev
   // stack's; `$production` (applied by `nuxt build`) swaps in www.moyu.moe's,
-  // which is why the production compose file sets no web variable at all.
+  // which is why the production compose file sets no web variable but the
+  // share-card key.
   runtimeConfig: {
     // SSR in the container reaches the Go API by its compose service name
     // (moyu-api:5214), not the browser's URL. Empty in local dev: the dual-base
@@ -173,6 +175,11 @@ export default defineNuxtConfig({
     // Where /api/sticker-packs proxies from. Server-side only: the browser
     // never reaches across to the sticker site.
     stickerBaseUrl: 'https://sticker.kungal.com',
+
+    // Share cards, drawn by nextmoe-og. NUXT_OG_SITE_KEY is this site's key;
+    // without it pages keep the cover as their og:image.
+    ogSiteKey: '',
+    ogBaseUrl: 'https://og.nextmoe.dev',
     public: {
       // 本项目 Go API（不是 NextMoe·未萌 账号）。
       apiBase: 'http://127.0.0.1:5214/api/v1',

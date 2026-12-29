@@ -84,7 +84,8 @@ const roleText = (work: PatchEntityWork) =>
 if (staff.value) {
   useKunSeoMeta({
     title: `制作人员 · ${name.value}`,
-    description: `${name.value} 参与制作的 Galgame 作品与资料`
+    description: `${name.value} 参与制作的 Galgame 作品与资料`,
+    ogCard: { kind: 'staff', id: staffID.value }
   })
 } else {
   useKunDisableSeo('制作人员资料')

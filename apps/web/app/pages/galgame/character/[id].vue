@@ -107,7 +107,8 @@ const voicesOf = (work: PatchEntityWork) =>
 if (character.value) {
   useKunSeoMeta({
     title: `角色 · ${name.value}`,
-    description: `Galgame 角色 ${name.value} 的资料、特征与登场作品`
+    description: `Galgame 角色 ${name.value} 的资料、特征与登场作品`,
+    ogCard: { kind: 'character', id: characterID.value }
   })
 } else {
   useKunDisableSeo('角色资料')
